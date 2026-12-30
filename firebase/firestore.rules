@@ -1,0 +1,1502 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── دوال التحقق والهوية ───────────────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function passedAppCheck() {
+      return request.resource.__appcheck != null && request.resource.__appcheck.token != null;
+    }
+
+    function ownProfile() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function activeProfile() {
+      return ownProfile() && userProfile().get('active', false) == true;
+    }
+
+    /* exists ثم get كانا قراءتين لنفس المستند في كل فحص. غياب المستند يجعل
+       get يرمي، والرمي رفض — وهو الحكم نفسه الذي يعطيه exists. فقراءة واحدة تكفي. */
+    function activeUserV2() {
+      return signedIn()
+        && userProfile().get('active', false) == true
+        && userProfile().get('accountStatus', '') == 'active';
+    }
+
+    function studentProfile() {
+      return activeProfile() && userProfile().get('role', '') in ['student', 'graduate'];
+    }
+
+    function staffProfile() {
+      return activeProfile() && !(userProfile().get('role', '') in ['student', 'graduate']);
+    }
+
+    function ownStudent(studentId) {
+      return studentProfile() && userProfile().get('profileId', '') == studentId;
+    }
+
+    function ownNote(note) {
+      return studentProfile() && note.get('studentId', '') == userProfile().get('profileId', '');
+    }
+
+    function ownAttendance(record) {
+      return studentProfile() && record.get('studentId', '') == userProfile().get('profileId', '');
+    }
+
+    function studentNoteDateAllowed(note) {
+      return note.noteDateTs is timestamp
+        && note.noteDateTs >= request.time - duration.value(2, 'd')
+        && note.noteDateTs <= request.time;
+    }
+
+    function hasStringInListV2(values, value) {
+      return values is list && value is string && values.hasAny([value]);
+    }
+
+    // ─── آباء الكنيسة (priest/{uid} أو سجل قديم admins/{uid}.role == 'priest') ───
+    function isFatherPriestAdminV2() {
+      let priestPath = /databases/$(database)/documents/priest/$(request.auth.uid);
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return signedIn() && (
+        (exists(priestPath)
+          && get(priestPath).data.get('role', 'priest') == 'priest'
+          && get(priestPath).data.get('archived', false) != true)
+        || (exists(adminPath)
+          && get(adminPath).data.get('role', '') == 'priest'
+          && get(adminPath).data.get('archived', false) != true)
+      );
+    }
+
+    /* كاهن يملك الكتابة: سجل الكاهن غير مؤرشف وغير موقوف، وسجل users لا ينص على الإيقاف.
+       الإيقاف في شاشة الخدام يكتب accountStatus='suspended' و active=false على السجلين
+       ولا يؤرشف سجل الكاهن، فلو اكتفينا بشرط "غير مؤرشف" لبقي الكاهن الموقوف يكتب. */
+    /* قواعد Firestore لا تعرف الدوال السهمية (=>)، فالحساب هنا دالة عادية تأخذ السجل. */
+    function recordNotSuspendedV2(rec) {
+      return rec.get('archived', false) != true
+        && rec.get('active', true) != false
+        && !(rec.get('accountStatus', 'active') in ['suspended', 'disabled', 'inactive']);
+    }
+
+    function isActivePriestWriterV2() {
+      let priestPath = /databases/$(database)/documents/priest/$(request.auth.uid);
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      let usersPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn()
+        && (!exists(usersPath) || recordNotSuspendedV2(get(usersPath).data))
+        && (
+          (exists(priestPath) && get(priestPath).data.get('role', 'priest') == 'priest' && recordNotSuspendedV2(get(priestPath).data))
+          || (exists(adminPath) && get(adminPath).data.get('role', '') == 'priest' && recordNotSuspendedV2(get(adminPath).data))
+        );
+    }
+
+    function hasOperatorRoleV2(allowedRoles) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = signedIn() && exists(uPath) ? get(uPath).data : {};
+      let role = u.get('role', '');
+      let devPathUpper = /databases/$(database)/documents/DEV/$(request.auth.uid);
+      let devPathLower = /databases/$(database)/documents/dev/$(request.auth.uid);
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return u.get('active', false) == true
+        && u.get('accountStatus', '') == 'active'
+        && role in allowedRoles
+        && (
+          (role == 'priest' && isFatherPriestAdminV2())
+          || (role in ['dev', 'developer'] && (
+            (exists(devPathLower) && get(devPathLower).data.get('active', true) != false && (
+              get(devPathLower).data.get('role', '') in ['dev', 'developer']
+              || 'developer' in get(devPathLower).data.get('roles', [])
+              || 'dev' in get(devPathLower).data.get('roles', [])
+              || get(devPathLower).data.get('uid', request.auth.uid) == request.auth.uid
+            ))
+            || (exists(devPathUpper) && get(devPathUpper).data.get('role', '') in ['dev', 'developer'])
+          ))
+          || (role == 'admin' && exists(adminPath) && get(adminPath).data.get('role', '') == 'admin')
+          || (role == 'service_manager' && exists(adminPath)
+            && get(adminPath).data.get('role', '') == 'service_manager'
+            && get(adminPath).data.get('active', false) == true
+            && get(adminPath).data.get('accountStatus', '') == 'active'
+            && get(adminPath).data.get('archived', false) != true)
+        );
+    }
+
+    function isPriestV2() {
+      return hasOperatorRoleV2(['priest']);
+    }
+
+    function isFatherPriestV2() {
+      return hasOperatorRoleV2(['priest']);
+    }
+
+    function isPlatformAdminV2() {
+      return hasOperatorRoleV2(['admin']);
+    }
+
+    function isServiceManagerV2() {
+      return hasOperatorRoleV2(['service_manager']);
+    }
+
+    /* قارئ سجل التغيير: الأب الكاهن وأمين الخدمة كما يمثّلهما التطبيق نفسه —
+       الدور على users/{uid} وحساب نشط. لا يشترط سجلًا ثانيًا (priest/ أو admins/)
+       لأن حساب الأب القائم قد لا يحمله، فيُرفض القارئ الوحيد الذي يخصّه السجل.
+       لا يُفتح لغيره: الدور لا يغيّره إلا كاهن أو مطوّر (قاعدة users update)،
+       والخدام والدارس والمساعد ليسوا في القائمة. */
+    function logReaderV2() {
+      return activeUserV2()
+        && userProfile().get('archived', false) != true
+        && userProfile().get('role', '') in ['priest', 'service_manager', 'dev', 'developer', 'admin'];
+    }
+
+    /* الأمين المساعد كما يمثّله التطبيق: الدور على users/{uid} وحساب نشط.
+       لا يشترط سجل admins/ منفصلًا، وإلا رُفض صاحب الطلب الوحيد الذي يخصّه. */
+    function isAssistantV2() {
+      return activeUserV2() && userProfile().get('role', '') == 'assistant_service_manager';
+    }
+
+    function isAssistantManagerV2() {
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return activeUserV2()
+        && userProfile().get('role', '') == 'assistant_service_manager'
+        && exists(adminPath)
+        && get(adminPath).data.get('role', '') == 'assistant_service_manager'
+        && get(adminPath).data.get('active', false) == true
+        && get(adminPath).data.get('accountStatus', '') == 'active'
+        && get(adminPath).data.get('archived', false) != true;
+    }
+
+    function isDeveloperV2() {
+      return hasOperatorRoleV2(['dev', 'developer']);
+    }
+
+    function isPriestOrDevV2() {
+      return hasOperatorRoleV2(['priest', 'dev', 'developer']);
+    }
+
+    function isGlobalOperatorV2() {
+      return hasOperatorRoleV2(['priest', 'dev', 'developer', 'admin']);
+    }
+
+    /* ─── حارس السجل المعتمد ─────────────────────────────────────
+       النتيجة المعتمدة ليست رقمًا حرًّا: سجلاتها (حضور، تقييمات، درجات
+       امتحان) لا تُعدَّل بعد الاعتماد. الطريق الوحيد للتصحيح أن تُفتح
+       النتيجة أولًا (تُرجع «تحت المراجعة»)، ثم تُعدَّل السجلات. الحالة
+       تُقرأ من مرآة termResultStatus لا من ملف الدارس: القواعد لا تستطيع
+       قراءة عنصر داخل مصفوفة academicTerms. غياب المرآة يعني «غير معتمدة»،
+       فلا يُقفل شيء قديم بلا سجل. */
+    /* السجل مقفول عند الاعتماد المبدئي كما عند النهائي: الأمين وقّع على أرقام،
+       فلو تغيّر رقم بعدها لصار الأب يعتمد ما لم يره الأمين. الفتح يرجع under_review. */
+    function approvedResultCoversV2(data) {
+      return data.get('studentId', '') != ''
+        && data.get('termId', '') != ''
+        && exists(/databases/$(database)/documents/termResultStatus/$(data.get('studentId', '') + '__' + data.get('termId', '')))
+        && get(/databases/$(database)/documents/termResultStatus/$(data.get('studentId', '') + '__' + data.get('termId', ''))).data.get('status', '') in ['pending_approval', 'approved'];
+    }
+
+    // حساب له دور معروف: لا يُكتب سجل باسم حساب بلا دور
+    function knownStaffV2() {
+      let role = userProfile().get('role', '');
+      return activeUserV2() && role != '' && !(role in ['student', 'graduate']);
+    }
+
+    // سجل العملية: منسوب لكاتبه ولحظة كتابته، وبلا حشو
+    function logEntryShapeOk() {
+      let d = request.resource.data;
+      return d.get('userId', '') == request.auth.uid
+        && d.get('timestamp', null) == request.time
+        && d.get('user', '') == userProfile().get('name', '')
+        && d.get('action', '') is string
+        && d.get('action', '').size() > 0
+        && d.get('action', '').size() <= 200
+        && (!d.keys().hasAny(['details'])
+          || (d.get('details', '') is string && d.get('details', '').size() <= 2000));
+    }
+
+    // قرار أو اعتماد أو تفويض لا يكتبه إلا من يملك القرار فعلاً
+    function logActionReserved() {
+      return request.resource.data.get('action', '').matches('^(اعتماد|قرار|تفويض|منح صلاحية|سحب صلاحية).*');
+    }
+
+    function isOperatorOrManagerV2() {
+      return hasOperatorRoleV2(['priest', 'dev', 'developer', 'admin', 'service_manager']);
+    }
+
+    // هل يرى هذا المستخدم ملف الدارس؟ نفس شرط قراءة students، ويُستخدم لنطاق أمين خدمة إعداد خدام المساعد
+    function canViewStudentV2(studentId) {
+      let studentPath = /databases/$(database)/documents/students/$(studentId);
+      return studentId is string && studentId != '' && exists(studentPath)
+        && (isGlobalOperatorV2() || isServiceManagerV2()
+          || (activeUserV2() && hasProjectionGrantAnyV2('students', ['view'], get(studentPath).data)));
+    }
+
+    // تذكير النوتة الروحية: الأب الكاهن وأمين خدمة إعداد خدام وأمين مساعد خدمة إعداد خدام داخل نطاقه فقط.
+    // لا يعتمد على تفويض كتابة النوتة، ولا يوسّع isOperatorOrManagerV2 حتى لا يأخذ أمين خدمة إعداد خدام المساعد
+    // بقية صلاحيات المشغّلين بالخطأ.
+    function isSpiritualReminderSenderV2(data) {
+      return data.get('type', '') == 'spiritualReminder'
+        && activeUserV2()
+        && (isOperatorOrManagerV2()
+          || (isAssistantManagerV2() && canViewStudentV2(data.get('studentId', ''))));
+    }
+
+    function superAdmin() {
+      return isGlobalOperatorV2();
+    }
+
+    // لا يُسمح بالأرشفة أو الاسترجاع إلا للأب الكاهن (أو المطور في التدقيق)
+    function isArchiveOrRestoreMutationV2(nextData, prevData) {
+      return nextData.get('archived', false) != prevData.get('archived', false)
+        || nextData.get('accountStatus', '') == 'archived'
+        || prevData.get('accountStatus', '') == 'archived';
+    }
+
+    // أوضاع التشغيل المركزية (وضع الصيانة ووضع القراءة فقط) — المطور معفي لإمكانية إيقافها دائماً
+    function runtimeSettingsDocV2() {
+      return /databases/$(database)/documents/settings/main;
+    }
+
+    /* وثيقة أوضاع التشغيل تُقرأ مرة واحدة لكل طلب. كان كل وضع يقرأها مرتين
+       (exists ثم get)، والوضعان يُفحصان في كل كتابة، فتضيع أربع قراءات من
+       ميزانية العشر على سؤال واحد. */
+    function runtimeControlsV2() {
+      let path = runtimeSettingsDocV2();
+      return exists(path) ? get(path).data.get('runtimeControls', {}) : {};
+    }
+
+    function isSystemReadOnlyV2() {
+      return runtimeControlsV2().get('readOnlyMode', {}).get('enabled', false) == true;
+    }
+
+    function isSystemMaintenanceV2() {
+      return runtimeControlsV2().get('maintenanceMode', {}).get('enabled', false) == true;
+    }
+
+    /* المطوّر وحده يعفي نفسه من الأوضاع، ودوره يُقرأ من users قبل أي سلسلة
+       قراءات أخرى: الخادم لا يحتاج أن يُسأل «هل أنت مطوّر» بأربع قراءات. */
+    function canWriteUnderRuntimeModeV2() {
+      let role = userProfile().get('role', '');
+      return (role in ['dev', 'developer'] && isDeveloperV2())
+        || (!isSystemReadOnlyV2() && !isSystemMaintenanceV2());
+    }
+
+    function hasAnyActionV2(actions, actionNames) {
+      return actions is map
+        && ((actionNames.size() > 0 && actions.get(actionNames[0], false) == true)
+          || (actionNames.size() > 1 && actions.get(actionNames[1], false) == true));
+    }
+
+    /* سجل الدارس يُقرأ مرة واحدة لكل فحص نطاق. كان يُقرأ مرتين (مرة لكل حقل)،
+       وكل قراءة تكلّف exists ثم get، في ذهاب وإياب إلى حدّ العشر قراءات. */
+    function studentScopeDataV2(data) {
+      let studentId = data.get('studentId', '');
+      let studentPath = /databases/$(database)/documents/students/$(studentId);
+      return (studentId is string && studentId != '' && exists(studentPath)) ? get(studentPath).data : {};
+    }
+
+    function studentScopeValueV2(data, field) {
+      let student = studentScopeDataV2(data);
+      return student.get(field, '') != '' ? student.get(field, '') : data.get(field, '');
+    }
+
+    function classScopeMatchesV2(classGroups, data) {
+      let student = studentScopeDataV2(data);
+      return hasStringInListV2(classGroups, data.get('classGroup', ''))
+        || hasStringInListV2(classGroups, student.get('classGroup', ''))
+        || hasStringInListV2(classGroups, student.get('batchYear', ''));
+    }
+
+    function permissionWindowMatchesV2(window, actionNames, data) {
+      let subjects = window.get('subjects', []);
+      let classGroups = window.get('classGroups', []);
+      let subject = data.get('subject', '');
+      return window.validFrom is timestamp
+        && window.validUntil is timestamp
+        && request.time >= window.validFrom
+        && request.time <= window.validUntil
+        && hasAnyActionV2(window.get('actions', {}), actionNames)
+        && (subjects.size() == 0 || hasStringInListV2(subjects, subject))
+        && (classGroups.size() == 0 || classScopeMatchesV2(classGroups, data));
+    }
+
+    // حتى أربع نوافذ لكل مورد: نافذة لكل تكليف. القواعد لا تمرّ على قائمة، فالمواضع الأربعة تُفحص صراحةً.
+    function scopedPermissionMatchesV2(resourcePermissions, actionNames, data) {
+      return resourcePermissions is list
+        && resourcePermissions.size() > 0
+        && (
+          permissionWindowMatchesV2(resourcePermissions[0], actionNames, data)
+          || (resourcePermissions.size() > 1 && permissionWindowMatchesV2(resourcePermissions[1], actionNames, data))
+          || (resourcePermissions.size() > 2 && permissionWindowMatchesV2(resourcePermissions[2], actionNames, data))
+          || (resourcePermissions.size() > 3 && permissionWindowMatchesV2(resourcePermissions[3], actionNames, data))
+        );
+    }
+
+    /* قاعدة تُحفظ ولا تُعاد تجربتها: exists يبقى قبل get حين يكون غياب المستند
+       حالة طبيعية داخل شرط «أو». حذفه هنا أسقط اختبارًا عدائيًا: غياب الإسقاط
+       طبيعي للدارس، والرمي داخل «أو» يُسقط القاعدة كلها لا شرطًا واحدًا، فيُرفض
+       القارئ المسموح. حيث يكون الغياب مرفوضًا أصلًا (سجل دارس لسجل حضور) يجوز
+       حذفه: الرمي والرفض حكم واحد. */
+    function hasProjectionGrantAnyV2(resourceName, actionNames, data) {
+      let authPath = /databases/$(database)/documents/authorizations/$(request.auth.uid);
+      return exists(authPath)
+        && scopedPermissionMatchesV2(
+          get(authPath).data.get('permissions', {}).get(resourceName, {}).get('windows', []),
+          actionNames,
+          data
+        );
+    }
+
+    function hasGrantAnyV2(resourceName, actionNames, data) {
+      return isOperatorOrManagerV2()
+        || (activeUserV2() && hasProjectionGrantAnyV2(resourceName, actionNames, data));
+    }
+
+    function hasGrantV2(resourceName, actionName, data) {
+      return hasGrantAnyV2(resourceName, [actionName], data);
+    }
+
+    function hasUpdateGrantAnyV2(resourceName, actionNames, prevData, nextData) {
+      return isOperatorOrManagerV2()
+        || (activeUserV2()
+          && hasProjectionGrantAnyV2(resourceName, actionNames, prevData)
+          && hasProjectionGrantAnyV2(resourceName, actionNames, nextData));
+    }
+
+    function hasUpdateGrantV2(resourceName, actionName, prevData, nextData) {
+      return hasUpdateGrantAnyV2(resourceName, [actionName], prevData, nextData);
+    }
+
+    /* الكتاب الدراسي داخل نافذة التكليف — شرط على حقل السجل نفسه.
+       القاعدة كانت تفحص نطاق السجل عبر ملف الدارس (get)، وذلك لا يُثبت لاستعلام
+       قائمة فيُرفض الاستعلام كله. الكتاب حقل على السجل، فيُثبت بشرط في الاستعلام
+       (where('book','in',[...])). نافذة بلا كتب تفتح كل الكتب، وسجل قديم بلا
+       كتاب يبقى مفتوحًا حتى يملأه الترحيل. */
+    function windowBookMatchesV2(window, data) {
+      let books = window.get('books', []);
+      let book = data.get('currentBook', data.get('book', data.get('studyBook', '')));
+      return books.size() == 0
+        || book == ''
+        || hasStringInListV2(books, book);
+    }
+
+    /* نافذة القراءة المقيّدة بالكتاب: نفس شروط النافذة (الصلاحية والإجراء والمادة)
+       بلا شرط الفصل. شرط الفصل يُقرأ من ملف الدارس (get)، وذلك لا يُثبت لاستعلام
+       قائمة فيُرفض الاستعلام كله؛ والكتاب حقل على المستند نفسه، فالنطاق يُثبت. */
+    function permissionWindowBookMatchesV2(window, actionNames, data) {
+      let subjects = window.get('subjects', []);
+      return window.validFrom is timestamp
+        && window.validUntil is timestamp
+        && request.time >= window.validFrom
+        && request.time <= window.validUntil
+        && hasAnyActionV2(window.get('actions', {}), actionNames)
+        && (subjects.size() == 0 || hasStringInListV2(subjects, data.get('subject', '')))
+        && windowBookMatchesV2(window, data);
+    }
+
+    function scopedPermissionMatchesBooksV2(resourcePermissions, actionNames, data) {
+      return resourcePermissions is list
+        && resourcePermissions.size() > 0
+        && (
+          permissionWindowBookMatchesV2(resourcePermissions[0], actionNames, data)
+          || (resourcePermissions.size() > 1 && permissionWindowBookMatchesV2(resourcePermissions[1], actionNames, data))
+          || (resourcePermissions.size() > 2 && permissionWindowBookMatchesV2(resourcePermissions[2], actionNames, data))
+          || (resourcePermissions.size() > 3 && permissionWindowBookMatchesV2(resourcePermissions[3], actionNames, data))
+        );
+    }
+
+    function hasProjectionGrantWithBookV2(resourceName, actionNames, data) {
+      let authPath = /databases/$(database)/documents/authorizations/$(request.auth.uid);
+      return exists(authPath)
+        && scopedPermissionMatchesBooksV2(
+          get(authPath).data.get('permissions', {}).get(resourceName, {}).get('windows', []),
+          actionNames,
+          data
+        );
+    }
+
+    function hasGrantWithBookV2(resourceName, actionName, data) {
+      return isOperatorOrManagerV2()
+        || (activeUserV2() && hasProjectionGrantWithBookV2(resourceName, [actionName], data));
+    }
+
+    /* دارس في جروب المستمعين: خرج من الترم. لا حضور ولا درجات له، ولا يُعدَّل ملفه
+       من خادم ممنوح. التطبيق يقفل هذه الحالات (LISTENER_LOCKED_STATUSES)، والقاعدة
+       كانت لا تعرف الحالة إطلاقًا فكانت الكتابة تمرّ من تحته.
+       أمين الخدمة والأب الكاهن خارج هذا الشرط: مسار الإرجاع من المستمعين يكتب
+       ملف الدارس نفسه، ولا يجوز أن يُقفل. */
+    /* بلا exists: سجل دارس غير موجود يجعل get يرمي فيُرفض الطلب — وهو الحكم
+       الصحيح لسجل يشير إلى دارس غير موجود، وقراءة واحدة بدل اثنتين. */
+    function listenerStudentV2(data) {
+      let sid = data.get('studentId', '');
+      let path = /databases/$(database)/documents/students/$(sid);
+      return sid is string && sid != '' && get(path).data.get('status', '') == 'مستمع';
+    }
+
+    function ownStudentRecordV2(data) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = signedIn() && exists(uPath) ? get(uPath).data : {};
+      return u.get('active', false) == true
+        && u.get('accountStatus', '') == 'active'
+        && u.get('role', '') in ['student', 'graduate']
+        && (data.get('studentId', '') == u.get('profileId', '')
+          || data.get('uid', '') == request.auth.uid);
+    }
+
+    function ownStudentDocumentV2(studentId, data) {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = signedIn() && exists(uPath) ? get(uPath).data : {};
+      return u.get('active', false) == true
+        && u.get('accountStatus', '') == 'active'
+        && u.get('role', '') in ['student', 'graduate']
+        && (u.get('profileId', '') == studentId
+          || data.get('uid', '') == request.auth.uid);
+    }
+
+    function hasDelegationRecordV2(data) {
+      let delegationPath = /databases/$(database)/documents/finalApprovalDelegations/$(request.auth.uid);
+      let delegation = exists(delegationPath) ? get(delegationPath).data : {};
+      let classGroups = delegation.get('classGroups', []);
+      let subjects = delegation.get('subjects', []);
+      return delegation.get('active', false) == true
+        && delegation.get('startDateTs', null) is timestamp
+        && delegation.get('endDateTs', null) is timestamp
+        && request.time >= delegation.startDateTs
+        && request.time <= delegation.endDateTs
+        && (classGroups.size() == 0 || classScopeMatchesV2(classGroups, data))
+        && (subjects.size() == 0 || hasStringInListV2(subjects, data.get('subject', '')));
+    }
+
+    /* الاعتماد النهائي للأب الكاهن أو مفوّض نهائي نشط ومطابق للنطاق والمدة.
+       المطوّر وأدمن المنصة ليسا معتمِدين: صلاحيتهم تشغيلية لا كنسية. */
+    function canApproveFinalV2(data) {
+      return isPriestV2() || (activeUserV2() && hasDelegationRecordV2(data));
+    }
+
+    function hasFinalApprovalV2(data) {
+      return canApproveFinalV2(data);
+    }
+
+    // ─── مطابقة مستندات الإنشاء الموحّد (runTransaction) ───
+    function hasMatchingLeadershipRecordAfterV2(uid, role) {
+      let priestPath = /databases/$(database)/documents/priest/$(uid);
+      let adminPath = /databases/$(database)/documents/admins/$(uid);
+      return role == 'priest'
+        ? (existsAfter(priestPath) && getAfter(priestPath).data.get('role', 'priest') == 'priest')
+          || (existsAfter(adminPath) && getAfter(adminPath).data.get('role', '') == 'priest')
+        : (existsAfter(adminPath)
+          && getAfter(adminPath).data.get('role', '') == role
+          && getAfter(adminPath).data.get('accountStatus', 'active') in ['active', 'pending', 'suspended']);
+    }
+
+    function matchesStudentUserAfterV2(data, studentId) {
+      let uid = data.get('uid', '');
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return uid is string && uid != '' && existsAfter(userPath)
+        && getAfter(userPath).data.get('uid', '') == uid
+        && getAfter(userPath).data.get('profileId', '') == studentId
+        && getAfter(userPath).data.get('email', '') == data.get('email', '')
+        && getAfter(userPath).data.get('role', '') in ['student', 'graduate'];
+    }
+
+    function matchesStudentProfileAfterV2(uid, profileId, email) {
+      let profilePath = /databases/$(database)/documents/students/$(profileId);
+      return existsAfter(profilePath)
+        && getAfter(profilePath).data.get('uid', '') == uid
+        && getAfter(profilePath).data.get('id', '') == profileId
+        && getAfter(profilePath).data.get('email', '') == email;
+    }
+
+    function matchesServantUserAfterV2(data, servantId) {
+      let uid = data.get('uid', '');
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return uid is string && uid != '' && existsAfter(userPath)
+        && getAfter(userPath).data.get('uid', '') == uid
+        && getAfter(userPath).data.get('profileId', '') == servantId
+        && getAfter(userPath).data.get('email', '') == data.get('email', '')
+        && getAfter(userPath).data.get('role', '') == 'servant';
+    }
+
+    function matchesServantProfileAfterV2(uid, profileId, email) {
+      let profilePath = /databases/$(database)/documents/servants/$(profileId);
+      return existsAfter(profilePath)
+        && getAfter(profilePath).data.get('uid', '') == uid
+        && getAfter(profilePath).data.get('id', '') == profileId
+        && getAfter(profilePath).data.get('email', '') == email;
+    }
+
+    function ordinaryManagedProfileV2(data) {
+      let targetUid = data.get('uid', '');
+      let targetPath = /databases/$(database)/documents/users/$(targetUid);
+      return !(data.get('role', '') in ['priest', 'service_manager'])
+        && data.get('accountType', 'servant') != 'leadership'
+        && (targetUid == ''
+          || !exists(targetPath)
+          || get(targetPath).data.get('role', '') in ['servant', 'student', 'graduate']);
+    }
+
+    function hasNoPrivilegedAdminRolesV2(data) {
+      let roles = data.get('adminRole', []);
+      return !(roles is list && roles.hasAny(['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin']))
+        && !(roles is string && roles in ['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin']);
+    }
+
+    function canChangeBaseRoleV2(uid, currentRole, nextRole) {
+      return currentRole == nextRole
+        || ((isPriestV2() || isDeveloperV2())
+          && nextRole in ['priest', 'service_manager', 'assistant_service_manager', 'servant', 'student', 'graduate']
+          && (nextRole in ['priest', 'service_manager', 'assistant_service_manager']
+            ? hasMatchingLeadershipRecordAfterV2(uid, nextRole)
+            : true));
+    }
+
+    function canCreateAccountV2(role, data) {
+      return role in ['priest', 'service_manager', 'assistant_service_manager']
+        ? isPriestOrDevV2()
+        : (role in ['servant', 'student', 'graduate'] && (
+          isOperatorOrManagerV2()
+          || (activeUserV2() && (
+            (role in ['student', 'graduate'] && hasProjectionGrantAnyV2('students', ['create'], data))
+            || (role == 'servant' && hasProjectionGrantAnyV2('servants', ['create'], data))
+          ))
+        ));
+    }
+
+    function canCreateProjectionV2(targetRole, data) {
+      return targetRole in ['priest', 'service_manager', 'assistant_service_manager']
+        ? isPriestOrDevV2()
+        : (targetRole in ['servant', 'student', 'graduate'] && (
+          isOperatorOrManagerV2()
+          || (activeUserV2() && data.get('permissions', {}) == {} && (
+            (targetRole in ['student', 'graduate'] && hasProjectionGrantAnyV2('students', ['create'], data))
+            || (targetRole == 'servant' && hasProjectionGrantAnyV2('servants', ['create'], data))
+          ))
+        ));
+    }
+
+    function canCreateStudentV2(data) {
+      return isOperatorOrManagerV2()
+        || (activeUserV2() && hasProjectionGrantAnyV2('students', ['create'], data));
+    }
+
+    function canCreateServantV2(data) {
+      return data.get('accountType', 'servant') in ['leadership', 'priest', 'service_manager', 'assistant_service_manager']
+        ? isPriestOrDevV2()
+        : (isOperatorOrManagerV2()
+          || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['create'], data)));
+    }
+
+    // ─── users ─────────────────────────────────────────────────
+    match /users/{uid} {
+      allow read: if signedIn() && (
+        request.auth.uid == uid
+        || isGlobalOperatorV2()
+        || isServiceManagerV2()
+        || isAssistantManagerV2()
+        || hasGrantV2('servants', 'view', resource.data)
+      );
+      allow create: if canCreateAccountV2(request.resource.data.role, request.resource.data)
+        && request.resource.data.uid == uid
+        && request.resource.data.name is string
+        && request.resource.data.email is string
+        && request.resource.data.accountStatus in ['active', 'pending', 'suspended']
+        && request.resource.data.active == (request.resource.data.accountStatus == 'active')
+        && (request.resource.data.role in ['priest', 'service_manager', 'assistant_service_manager']
+          ? hasMatchingLeadershipRecordAfterV2(uid, request.resource.data.role)
+          : request.resource.data.role in ['student', 'graduate']
+            ? matchesStudentProfileAfterV2(uid, request.resource.data.profileId, request.resource.data.email)
+            : request.resource.data.role == 'servant'
+              && matchesServantProfileAfterV2(uid, request.resource.data.profileId, request.resource.data.email));
+      allow update: if (activeUserV2()
+          && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['name', 'email', 'phone', 'updatedAt']))
+        || (isPriestOrDevV2()
+          && canChangeBaseRoleV2(uid, resource.data.role, request.resource.data.role)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['name', 'email', 'phone', 'active', 'accountStatus', 'role', 'permissions',
+              'accessScope', 'mfaRequired', 'adminRole', 'profileId', 'profileCollection', 'updatedAt']))
+        || (resource.data.role in ['servant', 'student', 'graduate']
+          && request.resource.data.role == resource.data.role
+          && hasNoPrivilegedAdminRolesV2(request.resource.data)
+          && !isArchiveOrRestoreMutationV2(request.resource.data, resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['name', 'email', 'phone', 'active', 'accountStatus', 'permissions',
+              'accessScope', 'mfaRequired', 'adminRole', 'updatedAt'])
+          && (isServiceManagerV2() || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['edit', 'manageUsers'], resource.data))));
+      allow delete: if false;
+    }
+
+    // ─── priest (آباء الكنيسة) ─────────────────────────────────
+    match /priest/{priestId} {
+      allow read: if signedIn() && (
+        request.auth.uid == priestId
+        || isGlobalOperatorV2()
+        || isServiceManagerV2()
+        || isAssistantManagerV2()
+        || hasGrantV2('servants', 'view', resource.data)
+      );
+      allow create: if (isPriestV2() || isDeveloperV2())
+        && request.resource.data.uid == priestId
+        && request.resource.data.role == 'priest'
+        && getAfter(/databases/$(database)/documents/users/$(priestId)).data.role == 'priest';
+      allow update: if (isPriestV2() || isDeveloperV2())
+        && request.resource.data.get('uid', priestId) == resource.data.get('uid', priestId);
+      allow delete: if false;
+    }
+
+    // ─── admins (أمين خدمة إعداد خدام وأمين مساعد خدمة إعداد خدام) ────────────────────
+    match /admins/{uid} {
+      allow read: if signedIn() && (
+        request.auth.uid == uid
+        || isGlobalOperatorV2()
+        || isServiceManagerV2()
+        || isAssistantManagerV2()
+        || hasGrantV2('servants', 'view', resource.data)
+      );
+      allow create: if (isPriestV2() || isDeveloperV2())
+        && request.resource.data.uid == uid
+        && request.resource.data.role in ['priest', 'service_manager', 'assistant_service_manager']
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.role == request.resource.data.role;
+      allow update: if (isPriestV2() || isDeveloperV2())
+        && request.resource.data.get('uid', uid) == resource.data.get('uid', uid);
+      allow delete: if false;
+    }
+
+    // ─── students ──────────────────────────────────────────────
+    match /students/{studentId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+        || ownStudentDocumentV2(studentId, resource.data)
+        || (activeUserV2() && hasProjectionGrantWithBookV2('students', ['view'], resource.data));
+      allow create: if canWriteUnderRuntimeModeV2()
+        && (canCreateStudentV2(request.resource.data) || isActivePriestWriterV2())
+        && request.resource.data.id == studentId
+        && request.resource.data.email is string
+        && matchesStudentUserAfterV2(request.resource.data, studentId);
+      allow update: if canWriteUnderRuntimeModeV2()
+        && (isArchiveOrRestoreMutationV2(request.resource.data, resource.data)
+          ? (isPriestV2() || isDeveloperV2())
+          : (isActivePriestWriterV2() || isOperatorOrManagerV2()
+            || (activeUserV2()
+              && resource.data.get('status', '') != 'مستمع'
+              && hasProjectionGrantAnyV2('students', ['edit'], resource.data)
+              && hasProjectionGrantAnyV2('students', ['edit'], request.resource.data))
+            || (ownStudentDocumentV2(studentId, resource.data)
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['name', 'email', 'phone', 'updatedAt']))));
+      allow delete: if false;
+
+      // ─── لقطة ترتيب الدارس المنشورة (publishedRanks) ─────────────
+      // قواعد Firestore لا تُورَّث للمجموعات الفرعية، فكانت هذه اللقطة ممنوعة على الجميع:
+      // الدارس لا يقرأ مركزه، والأب الكاهن لا يستطيع نشره. المستند يحمل مركز صاحبه وحده.
+      match /publishedRanks/{termId} {
+        allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+          || (activeUserV2() && ownStudent(resource.data.get('studentId', '')));
+        allow write: if canWriteUnderRuntimeModeV2()
+          && (isGlobalOperatorV2() || isServiceManagerV2());
+        allow delete: if false;
+      }
+    }
+
+    // ─── حالة نشر الترتيب (أعداد فقط، بلا أسماء ولا درجات) ────────
+    match /rankPublications/{termId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2();
+      allow write: if canWriteUnderRuntimeModeV2()
+        && (isGlobalOperatorV2() || isServiceManagerV2());
+      allow delete: if false;
+    }
+
+    // ─── graduates (خريجو إعداد الخدام) ──────────────────────────
+    match /graduates/{graduateId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+        || ownStudentDocumentV2(graduateId, resource.data)
+        || (activeUserV2() && hasProjectionGrantWithBookV2('students', ['view'], resource.data));
+      allow create: if canWriteUnderRuntimeModeV2()
+        && (canCreateStudentV2(request.resource.data)
+        || (isGlobalOperatorV2() || isActivePriestWriterV2() || isServiceManagerV2()
+          || (activeUserV2() && hasProjectionGrantAnyV2('students', ['edit'], request.resource.data))));
+      allow update: if canWriteUnderRuntimeModeV2()
+        && (isArchiveOrRestoreMutationV2(request.resource.data, resource.data)
+          ? (isPriestV2() || isDeveloperV2())
+          : (isGlobalOperatorV2() || isActivePriestWriterV2() || isServiceManagerV2()
+            || (activeUserV2()
+              && hasProjectionGrantAnyV2('students', ['edit'], resource.data)
+              && hasProjectionGrantAnyV2('students', ['edit'], request.resource.data))));
+      allow delete: if false;
+    }
+
+    // ─── servants ──────────────────────────────────────────────
+    match /servants/{servantId} {
+      allow read: if isGlobalOperatorV2()
+        || isServiceManagerV2()
+        || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['view'], resource.data))
+        || (activeUserV2() && resource.data.uid == request.auth.uid);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && canCreateServantV2(request.resource.data)
+        && request.resource.data.id == servantId
+        && request.resource.data.email is string
+        && matchesServantUserAfterV2(request.resource.data, servantId);
+      allow update: if canWriteUnderRuntimeModeV2()
+        && (isArchiveOrRestoreMutationV2(request.resource.data, resource.data)
+          ? (isPriestV2() || isDeveloperV2())
+          : (isGlobalOperatorV2()
+            || (isServiceManagerV2() && hasNoPrivilegedAdminRolesV2(request.resource.data))
+            || (ordinaryManagedProfileV2(resource.data)
+              && ordinaryManagedProfileV2(request.resource.data)
+              && hasNoPrivilegedAdminRolesV2(request.resource.data)
+              && activeUserV2()
+              && hasProjectionGrantAnyV2('servants', ['edit'], resource.data)
+              && hasProjectionGrantAnyV2('servants', ['edit'], request.resource.data))));
+      allow delete: if false;
+    }
+
+    // ─── visitation_notes (النوتة الروحية) ─────────────────────
+    match /visitation_notes/{noteId} {
+      allow read: if hasGrantWithBookV2('spiritualNotes', 'view', resource.data)
+        || ownStudentRecordV2(resource.data);
+      allow create: if (ownStudentRecordV2(request.resource.data)
+          && request.resource.data.type == 'spiritualDaily'
+          && request.resource.data.reviewStatus == 'draft'
+          && studentNoteDateAllowed(request.resource.data))
+        || (hasGrantV2('spiritualNotes', 'create', request.resource.data)
+          && request.resource.data.get('type', '') != 'spiritualReminder')
+        || isSpiritualReminderSenderV2(request.resource.data);
+      allow update: if (resource.data.get('reviewStatus', 'draft') != 'approved'
+          && request.resource.data.get('studentId', '') == resource.data.get('studentId', '')
+          && request.resource.data.get('reviewStatus', 'draft') in [resource.data.get('reviewStatus', 'draft'), 'approved']
+          && (isOperatorOrManagerV2()
+            ? (request.resource.data.reviewStatus != 'approved' || canApproveFinalV2(request.resource.data))
+            : (activeUserV2()
+              && (request.resource.data.reviewStatus != 'approved' || hasDelegationRecordV2(request.resource.data))
+              && hasProjectionGrantAnyV2('spiritualNotes',
+                [request.resource.data.reviewStatus == 'approved' ? 'approve' : 'edit'],
+                resource.data)
+              && hasProjectionGrantAnyV2('spiritualNotes',
+                [request.resource.data.reviewStatus == 'approved' ? 'approve' : 'edit'],
+                request.resource.data))))
+        || (ownStudentRecordV2(resource.data)
+          && resource.data.reviewStatus == 'draft'
+          && ownStudentRecordV2(request.resource.data)
+          && request.resource.data.get('studentId', '') == resource.data.get('studentId', '')
+          && request.resource.data.type == 'spiritualDaily'
+          && request.resource.data.reviewStatus == 'draft'
+          && studentNoteDateAllowed(request.resource.data))
+        /* تصحيح نوتة معتمدة: الأب الكاهن وحده. قفل الاعتماد يبقى على الجميع،
+           ويفتح له لأن الاعتماد النهائي له، والخطأ في نوتة معتمدة لا يُصلحه غيره.
+           السجل يحفظ القيمة السابقة (الخادم يكتبها مع التصحيح) ولا يُحذف شيء. */
+        || (isFatherPriestV2()
+          && request.resource.data.get('reviewStatus', '') == 'approved'
+          && request.resource.data.get('studentId', '') == resource.data.get('studentId', ''));
+      allow delete: if false;
+    }
+
+    // ─── attendance ────────────────────────────────────────────
+    match /attendance/{recordId} {
+      allow read: if ownStudentRecordV2(resource.data)
+        || hasGrantWithBookV2('attendance', 'view', resource.data);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && !listenerStudentV2(request.resource.data)
+        && hasGrantAnyV2('attendance', ['create', 'edit'], request.resource.data)
+        && !approvedResultCoversV2(request.resource.data);
+      allow update: if canWriteUnderRuntimeModeV2()
+        && !listenerStudentV2(resource.data)
+        && hasUpdateGrantAnyV2('attendance', ['edit', 'create'], resource.data, request.resource.data)
+        && request.resource.data.studentId == resource.data.studentId
+        && !approvedResultCoversV2(resource.data);
+      allow delete: if false;
+    }
+
+    // ─── servants_attendance (حضور الخدام) ─────────────────────
+    match /servants_attendance/{recordId} {
+      allow read: if isFatherPriestV2() || isServiceManagerV2() || hasGrantV2('servants', 'view', resource.data);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && hasGrantAnyV2('attendance', ['create', 'edit'], request.resource.data);
+      allow update: if canWriteUnderRuntimeModeV2()
+        && hasUpdateGrantAnyV2('attendance', ['edit', 'create'], resource.data, request.resource.data)
+        && request.resource.data.servantId == resource.data.servantId;
+      allow delete: if false;
+    }
+
+    // ─── evaluations (أعمال السنة) ─────────────────────────────
+    match /evaluations/{recordId} {
+      allow read: if ownStudentRecordV2(resource.data)
+        || hasGrantWithBookV2('grades', 'view', resource.data);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && !listenerStudentV2(request.resource.data)
+        && hasGrantAnyV2('grades', ['create', 'edit'], request.resource.data)
+        && !approvedResultCoversV2(request.resource.data);
+      allow update: if canWriteUnderRuntimeModeV2()
+        && !listenerStudentV2(resource.data)
+        && hasUpdateGrantAnyV2('grades', ['edit', 'create'], resource.data, request.resource.data)
+        && request.resource.data.studentId == resource.data.studentId
+        && !approvedResultCoversV2(resource.data);
+      allow delete: if false;
+    }
+
+    // ─── exams ─────────────────────────────────────────────────
+    match /exams/{recordId} {
+      allow read: if ownStudentRecordV2(resource.data)
+        || hasGrantWithBookV2('grades', 'view', resource.data);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && !listenerStudentV2(request.resource.data)
+        && hasGrantAnyV2('grades', ['create', 'edit'], request.resource.data)
+        && !approvedResultCoversV2(request.resource.data);
+      allow update: if canWriteUnderRuntimeModeV2()
+        && !listenerStudentV2(resource.data)
+        && hasUpdateGrantAnyV2('grades', ['edit', 'create'], resource.data, request.resource.data)
+        && request.resource.data.studentId == resource.data.studentId
+        && !approvedResultCoversV2(resource.data);
+      allow delete: if false;
+    }
+
+    // ─── settings ──────────────────────────────────────────────
+    match /settings/{docId} {
+      allow read: if activeUserV2();
+      // الكتابة على الإعدادات: أدوار الإدارة العليا فقط، والتفويض الجزئي لا يفتح
+      // مستند الإعدادات كله. كل كتابة تحمل إصدارًا جديدًا، والقراءة تبقى لكل حساب نشط.
+      /* المطوّر يعدي أولًا: فحص diff على مستند إعدادات كبير يستهلك ميزانية التعبيرات
+         (١٠٠٠) فيُرفض الحفظ برسالة «تجاوز الحد» بدل رسالة صلاحية. */
+      allow create: if canWriteUnderRuntimeModeV2()
+        && (isDeveloperV2()
+          || ((isPriestV2() || isServiceManagerV2() || isPlatformAdminV2())
+            && request.resource.data.keys().hasAny(['settingsVersion'])
+            && !request.resource.data.keys().hasAny(['runtimeControls'])));
+      allow update: if canWriteUnderRuntimeModeV2()
+        && (isDeveloperV2()
+          || ((isPriestV2() || isServiceManagerV2() || isPlatformAdminV2())
+            && request.resource.data.diff(resource.data).affectedKeys().hasAny(['settingsVersion'])
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['runtimeControls'])));
+      allow delete: if false;
+    }
+
+    // ─── logs (سجل العمليات) ───────────────────────────────────
+    match /logs/{logId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+        || hasGrantV2('audit', 'viewAuditLog', resource.data);
+      allow create: if knownStaffV2()
+        && logEntryShapeOk()
+        && (isOperatorOrManagerV2() || !logActionReserved());
+      allow update, delete: if false;
+    }
+
+    // ─── auditLogs (سجل التدقيق) ──────────────────────────────
+    match /auditLogs/{logId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+        || hasGrantV2('audit', 'viewAuditLog', resource.data);
+      allow create, update, delete: if false;
+    }
+
+    // ─── activeSessions ────────────────────────────────────────
+    match /activeSessions/{sessionId} {
+      allow read: if (activeUserV2() && resource.data.uid == request.auth.uid)
+        || isGlobalOperatorV2()
+        || isServiceManagerV2()
+        || hasProjectionGrantAnyV2('system', ['viewAuditLog'], resource.data);
+      allow create: if activeUserV2() && request.resource.data.uid == request.auth.uid;
+      allow update: if activeUserV2()
+        && request.resource.data.uid == resource.data.uid
+        && (isPriestV2() || isServiceManagerV2() || resource.data.uid == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastSeen', 'isActive', 'logoutAt', 'forcedLogout']);
+      allow delete: if false;
+    }
+
+    // ─── spiritualDailyRecords ─────────────────────────────────
+    match /spiritualDailyRecords/{recordId} {
+      allow read: if ownStudentRecordV2(resource.data)
+        || hasGrantV2('spiritualNotes', 'view', resource.data);
+      allow create: if (ownStudentRecordV2(request.resource.data)
+          && request.resource.data.reviewStatus == 'draft'
+          && studentNoteDateAllowed(request.resource.data))
+        || hasGrantV2('spiritualNotes', 'create', request.resource.data);
+      allow update: if resource.data.reviewStatus != 'approved'
+        && request.resource.data.get('studentId', '') == resource.data.get('studentId', '')
+        && request.resource.data.reviewStatus == resource.data.reviewStatus
+        && (ownStudentRecordV2(resource.data)
+          || hasUpdateGrantV2('spiritualNotes', 'edit', resource.data, request.resource.data));
+      allow delete: if false;
+    }
+
+    // ─── spiritualMonthlyNotes ─────────────────────────────────
+    match /spiritualMonthlyNotes/{recordId} {
+      allow read: if ownStudentRecordV2(resource.data)
+        || hasGrantV2('spiritualNotes', 'view', resource.data);
+      allow create: if hasGrantV2('spiritualNotes', 'create', request.resource.data);
+      allow update: if resource.data.reviewStatus != 'approved'
+        && request.resource.data.get('studentId', '') == resource.data.get('studentId', '')
+        && request.resource.data.reviewStatus in [resource.data.reviewStatus, 'approved']
+        && (request.resource.data.reviewStatus != 'approved'
+          || hasFinalApprovalV2(request.resource.data))
+        && hasUpdateGrantV2('spiritualNotes',
+          request.resource.data.reviewStatus == 'approved' ? 'approve' : 'edit',
+          resource.data,
+          request.resource.data);
+      allow delete: if false;
+    }
+
+    // ─── المنهج والتقويم ────────────────────────────────────────
+    match /books/{bookId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('curriculum', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('curriculum', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    match /academicYears/{yearId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('curriculum', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    match /batches/{batchId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('curriculum', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    match /terms/{termId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('curriculum', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    match /lectures/{lectureId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('attendance', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    match /weeks/{weekId} {
+      allow read: if activeUserV2();
+      allow create, update: if hasGrantV2('curriculum', 'edit', request.resource.data);
+      allow delete: if false;
+    }
+
+    // ─── توزيع أدوار الخدمة والصلاحيات ──────────────────────────
+    match /authorizationAssignments/{assignmentId} {
+      allow read: if activeUserV2()
+        && (isGlobalOperatorV2()
+          || isServiceManagerV2()
+          || resource.data.uid == request.auth.uid
+          || hasProjectionGrantAnyV2('servants', ['manageUsers', 'view'], resource.data));
+      allow create, update: if (isPriestV2() || isDeveloperV2())
+        || ((isServiceManagerV2() || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['managePermissions'], request.resource.data)))
+          && !(request.resource.data.get('dutyKey', '') in ['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin'])
+          && !(request.resource.data.get('role', '') in ['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin']));
+      allow delete: if false;
+    }
+
+    match /authorizations/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isOperatorOrManagerV2());
+      allow create: if existsAfter(/databases/$(database)/documents/users/$(uid))
+        && canCreateProjectionV2(
+          getAfter(/databases/$(database)/documents/users/$(uid)).data.get('role', ''),
+          request.resource.data
+        );
+      allow update: if isPriestOrDevV2()
+        || (exists(/databases/$(database)/documents/users/$(uid))
+          && (
+            (isServiceManagerV2()
+              && get(/databases/$(database)/documents/users/$(uid)).data.get('role', '') in ['servant', 'student', 'graduate'])
+            || (activeUserV2()
+              && hasProjectionGrantAnyV2('servants', ['managePermissions'], request.resource.data)
+              && get(/databases/$(database)/documents/users/$(uid)).data.get('role', '') == 'servant')
+          ));
+      allow delete: if false;
+    }
+
+    match /authorizationRequests/{requestId} {
+      allow read: if signedIn()
+        && (resource.data.requestedByUid == request.auth.uid || isGlobalOperatorV2() || isServiceManagerV2());
+      allow create: if activeUserV2()
+        && request.resource.data.requestedByUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.targetUid is string
+        && request.resource.data.category in ['administrative', 'specialized'];
+      allow update: if (isPriestV2() || isDeveloperV2())
+        && resource.data.requestedByUid != request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.requestedByUid == resource.data.requestedByUid;
+      allow delete: if false;
+    }
+
+    match /finalApprovalDelegations/{delegationId} {
+      allow read: if activeUserV2()
+        && (isGlobalOperatorV2() || isServiceManagerV2() || resource.data.uid == request.auth.uid);
+      allow create, update: if isFatherPriestV2()
+        && request.resource.data.uid is string
+        && request.resource.data.startDateTs is timestamp
+        && request.resource.data.endDateTs is timestamp
+        && request.resource.data.endDateTs >= request.resource.data.startDateTs;
+      allow delete: if false;
+    }
+
+    // DEV/{uid} و dev/{uid} = حساب المطور — قراءة المالك فقط.
+    match /DEV/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /dev/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ─── backupDelegations (تفويضات النسخ الاحتياطي والاستعادة) ─
+    match /backupDelegations/{delegationId} {
+      allow read: if isDeveloperV2() || isPriestV2() || isServiceManagerV2()
+        || (activeUserV2() && resource.data.get('uid', '') == request.auth.uid);
+      allow create, update: if isDeveloperV2()
+        && request.resource.data.uid is string
+        && request.resource.data.status in ['active', 'suspended', 'expired'];
+      allow delete: if false;
+    }
+
+    // ─── sensitiveAuditLogs (سجل العمليات الحساسة المحمي) ─────
+    match /sensitiveAuditLogs/{logId} {
+      allow read: if isDeveloperV2() || isPriestV2() || isServiceManagerV2();
+      allow create: if (isDeveloperV2() || isPriestV2() || isServiceManagerV2())
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.timestamp == request.time;
+      allow update, delete: if false;
+    }
+
+    match /systemMeta/{documentId} {
+      allow read: if activeUserV2();
+      allow write: if isDeveloperV2();
+    }
+
+    match /principals/{uid} {
+      allow read: if isGlobalOperatorV2() || request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ─── طلبات التخرج ─────────────────────────────────────────
+    // الطلب كان في ذاكرة المتصفح وحده فيضيع؛ صار مستنداً له قارئ وكاتب محدودان.
+    match /graduationRequests/{requestId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+        || (activeUserV2() && hasProjectionGrantWithBookV2('students', ['view'], resource.data));
+      allow create: if canWriteUnderRuntimeModeV2()
+        && (isServiceManagerV2() || isFatherPriestV2() || isDeveloperV2())
+        && request.resource.data.studentId is string
+        && request.resource.data.requestedByUid == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow update: if canWriteUnderRuntimeModeV2()
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.requestedByUid == resource.data.requestedByUid
+        && (resource.data.status == 'pending')
+        && (isFatherPriestV2()
+          ? request.resource.data.status in ['approved', 'rejected', 'pending']
+          : (request.resource.data.status == 'pending' && request.resource.data.requestedByUid == request.auth.uid));
+      allow delete: if false;
+    }
+
+    // ─── محرك الإعلانات والتنبيهات والمهام (المرحلة 4) ────────
+    match /announcements/{announcementId} {
+      allow read: if activeUserV2() && (
+        isOperatorOrManagerV2()
+        || resource.data.get('createdByUid', '') == request.auth.uid
+        || (resource.data.get('status', '') == 'published'
+          && resource.data.get('audienceType', 'all') in ['all', 'students', 'batch', 'book', 'term', 'group'])
+      );
+      allow create: if canWriteUnderRuntimeModeV2()
+        && isOperatorOrManagerV2()
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.status in ['draft', 'published'];
+      allow update: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && !studentProfile()
+        && (isOperatorOrManagerV2() || resource.data.createdByUid == request.auth.uid)
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.status in ['draft', 'published', 'archived'];
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if activeUserV2()
+        && (resource.data.get('recipientUid', '') == request.auth.uid || isPriestOrDevV2());
+      allow create: if canWriteUnderRuntimeModeV2()
+        // طلب تعديل الإعدادات ينشئه الأمين المساعد أيضًا، وإشعاره يصل صاحبه
+        && (isOperatorOrManagerV2()
+          || (isAssistantV2() && request.resource.data.get('entityType', '') == 'settingsDraft'))
+        && request.resource.data.get('recipientUid', '') is string
+        && request.resource.data.get('recipientUid', '').size() > 0
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.get('recipientUid', '')));
+      allow update: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && resource.data.get('recipientUid', '') == request.auth.uid
+        && request.resource.data.recipientUid == resource.data.recipientUid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt', 'status'])
+        && request.resource.data.status in ['read', 'unread'];
+      allow delete: if false;
+    }
+
+    match /tasks/{taskId} {
+      allow read: if activeUserV2() && (
+        isOperatorOrManagerV2()
+        || resource.data.get('createdByUid', '') == request.auth.uid
+        || (resource.data.get('targetUids', []) is list && request.auth.uid in resource.data.get('targetUids', []))
+      );
+      allow create: if canWriteUnderRuntimeModeV2()
+        && isOperatorOrManagerV2()
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.status in ['draft', 'published'];
+      allow update: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && !studentProfile()
+        && (isOperatorOrManagerV2() || resource.data.createdByUid == request.auth.uid)
+        && request.resource.data.createdByUid == resource.data.createdByUid;
+      allow delete: if false;
+    }
+
+    match /taskRecipients/{recipientDocId} {
+      allow read: if activeUserV2()
+        && (isOperatorOrManagerV2() || resource.data.get('recipientUid', '') == request.auth.uid);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && isOperatorOrManagerV2()
+        && request.resource.data.get('recipientUid', '') is string
+        && request.resource.data.get('recipientUid', '').size() > 0
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.get('recipientUid', '')));
+      allow update: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && resource.data.get('recipientUid', '') == request.auth.uid
+        && request.resource.data.recipientUid == resource.data.recipientUid
+        && (request.resource.data.status != 'completed'
+          || (request.resource.data.actionProof is map && request.resource.data.actionProof.size() > 0));
+      allow delete: if false;
+    }
+
+    // ─── مركز الاعتمادات الموحد وسجل القرارات ─────────────────
+    // ─── مركز الاعتمادات: انتقالان فقط، الإرسال (المرحلة الأولى) والقرار النهائي (المرحلة الثانية)
+    // ─── settingsDrafts (طلبات تعديل الإعدادات) ─────────────────
+    // المساعد والأمين ينشئان، أمين الخدمة يحوّل، الأب الكاهن يعتمد أو يرفض.
+    // الاعتماد لا يكتب القيمة هنا: الواجهة تكتبها من بوابة الإعدادات باسم المعتمِد.
+    match /settingsDrafts/{draftId} {
+      allow read: if activeUserV2()
+        && (isDeveloperV2() || isPriestV2() || isServiceManagerV2() || isAssistantManagerV2()
+          || resource.data.proposedById == request.auth.uid);
+      allow create: if canWriteUnderRuntimeModeV2()
+        && (isAssistantV2() || isServiceManagerV2() || isPriestV2() || isDeveloperV2())
+        && request.resource.data.proposedById == request.auth.uid
+        && request.resource.data.status in ['pending_manager', 'pending_priest']
+        && request.resource.data.keys().hasOnly(['id', 'key', 'label', 'scope', 'value', 'reason', 'status', 'proposedBy', 'proposedById', 'proposedByRole', 'proposedAt', 'forwardedBy', 'forwardedById', 'forwardedAt', 'decidedBy', 'decidedById', 'decidedAt', 'decisionNote']);
+      // التحويل: أمين الخدمة (أو الأب الكاهن) وحده، ومن pending_manager إلى pending_priest
+      allow update: if canWriteUnderRuntimeModeV2()
+        && (isPriestV2() || isServiceManagerV2())
+        && resource.data.status == 'pending_manager'
+        && request.resource.data.status == 'pending_priest'
+        && request.resource.data.key == resource.data.key
+        && request.resource.data.value == resource.data.value
+        && request.resource.data.proposedById == resource.data.proposedById;
+      // القرار: الأب الكاهن وحده، ومن pending_priest إلى معتمد أو مرفوض
+      allow update: if canWriteUnderRuntimeModeV2()
+        && isPriestV2()
+        && resource.data.status == 'pending_priest'
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.key == resource.data.key
+        && request.resource.data.value == resource.data.value
+        && request.resource.data.proposedById == resource.data.proposedById
+        && request.resource.data.decidedById == request.auth.uid;
+      allow delete: if false;
+    }
+
+    match /approvalRequests/{requestId} {
+      allow read: if activeUserV2() && (
+        isPriestOrDevV2()
+        || isServiceManagerV2()
+        || resource.data.get('requesterUid', '') == request.auth.uid
+      );
+      // الانتقال الأول: الإرسال. من يُرسل هو صاحب الطلب، والطلب يبدأ مسودة أو مُرسلاً.
+      allow create: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && !studentProfile()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.status in ['draft', 'submitted']
+        && request.resource.data.submittedHash is string
+        && request.resource.data.get('approvalPath', 'two_stage') in ['two_stage', 'direct_final'];
+      // الانتقال الثاني: القرار النهائي فقط. لا تعديل آخر على الطلب، ولا قرار من صاحبه.
+      allow update: if canWriteUnderRuntimeModeV2()
+        && isFatherPriestV2()
+        && resource.data.requesterUid != request.auth.uid
+        && resource.data.status == 'submitted'
+        && request.resource.data.status in ['approved', 'rejected', 'returned']
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && request.resource.data.submittedHash == resource.data.submittedHash
+        && request.resource.data.get('approvalPath', resource.data.get('approvalPath', 'two_stage')) == resource.data.get('approvalPath', 'two_stage')
+        && request.resource.data.decidedByUid == request.auth.uid
+        && (request.resource.data.status != 'approved'
+          || resource.data.get('approvalPath', 'two_stage') == 'two_stage'
+          || (request.resource.data.get('directApprovalReason', '') is string
+            && request.resource.data.get('directApprovalReason', '').size() > 0));
+      /* السحب: صاحب الطلب وحده، وقبل البت فيه، وإلى cancelled فقط.
+         الحالة تصير نهائية، وسطر السجل يبقى في approvalHistory فلا يُمحى أثر. */
+      allow update: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && request.auth.uid == resource.data.requesterUid
+        && resource.data.status in ['draft', 'submitted']
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && request.resource.data.submittedHash == resource.data.submittedHash;
+      allow delete: if false;
+    }
+
+    match /approvalHistory/{historyId} {
+      allow read: if activeUserV2() && (isPriestOrDevV2() || isServiceManagerV2());
+      allow create: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && !studentProfile()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.requestId is string;
+      allow update, delete: if false;
+    }
+
+    // ─── إعدادات الترم لكل دفعة وكتاب، بإصدارات:
+    //     الإصدار يُنشأ مسودة بتأثير مستقبلي، والأب الكاهن يعتمده فيصير غير قابل للتعديل.
+    //     لا يُعاد حساب نتيجة محسوبة عند وصول إصدار جديد: النتيجة تحمل إصدارها.
+    //     التعديل بعد بداية الترم مسموح فقط إذا فُتح المفتاح termSettingsMidTermChange.
+    /* تعديل إعدادات ترم بدأ: مسموح افتراضاً عبر طلب اعتماد، ويوقفه الأب الكاهن لكل ترم */
+    function midTermSettingsBlockedV2(termId) {
+      return exists(runtimeSettingsDocV2())
+        && get(runtimeSettingsDocV2()).data.get('termSettingsMidTermBlocked', {}).get(termId, false) == true;
+    }
+
+    // ─── termSettings: الحساب مرة واحدة لكل طلب.
+    //     كل نداء لـhasOperatorRoleV2 كان يعيد قراءة مستند المستخدم ومستند التكليف،
+    //     فتجاوز الطلب سقف التعبيرات (1000) ورفض المحرّك الحفظ نفسه. الشروط هنا هي نفسها حرفيًا،
+    //     محسوبة مرة واحدة في متغيرات محلية (بحد عشرة متغيرات للدالة)، فلا تُوسَّع صلاحية ولا يُحذف شرط.
+    function termSettingsCreateAllowedV2() {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let existsUser = signedIn() && exists(uPath);
+      let u = existsUser ? get(uPath).data : {};
+      let role = existsUser ? u.get('role', '') : '';
+      let isActive = existsUser
+        && u.get('active', false) == true
+        && u.get('accountStatus', '') == 'active';
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      let isManager = isActive && role == 'service_manager'
+        && exists(adminPath)
+        && get(adminPath).data.get('role', '') == 'service_manager'
+        && get(adminPath).data.get('active', false) == true
+        && get(adminPath).data.get('accountStatus', '') == 'active'
+        && get(adminPath).data.get('archived', false) != true;
+      let isPriest = isActive && role == 'priest' && isFatherPriestAdminV2();
+      let runtimeWritable = (!isSystemReadOnlyV2() && !isSystemMaintenanceV2())
+        || (isActive && role in ['dev', 'developer'] && (
+          (exists(/databases/$(database)/documents/dev/$(request.auth.uid))
+            && get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('active', true) != false
+            && (
+              get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('role', '') in ['dev', 'developer']
+              || 'developer' in get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('roles', [])
+              || 'dev' in get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('roles', [])
+              || get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('uid', request.auth.uid) == request.auth.uid
+            ))
+          || (exists(/databases/$(database)/documents/DEV/$(request.auth.uid))
+            && get(/databases/$(database)/documents/DEV/$(request.auth.uid)).data.get('role', '') in ['dev', 'developer'])
+        ));
+      return runtimeWritable
+        && isActive
+        && !(role in ['student', 'graduate'])
+        && (isManager || isPriest)
+        && request.resource.data.termId is string
+        && request.resource.data.version is int
+        && request.resource.data.version >= 1
+        && request.resource.data.effectiveFrom is timestamp
+        && request.time < request.resource.data.effectiveFrom
+        && (request.resource.data.status == 'draft' || (
+          request.resource.data.status == 'approved'
+          && isPriest
+          && request.resource.data.approvedByUid == request.auth.uid
+          && request.resource.data.get('directApprovalReason', '') is string
+          && request.resource.data.get('directApprovalReason', '').size() > 0
+        ))
+        && (
+          request.time < request.resource.data.termStartTs
+          || (request.resource.data.get('midTermChange', false) == true
+            && !midTermSettingsBlockedV2(request.resource.data.termId))
+        );
+    }
+
+    function termSettingsUpdateAllowedV2() {
+      let uPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let existsUser = signedIn() && exists(uPath);
+      let u = existsUser ? get(uPath).data : {};
+      let role = existsUser ? u.get('role', '') : '';
+      let isActive = existsUser
+        && u.get('active', false) == true
+        && u.get('accountStatus', '') == 'active';
+      let isPriest = isActive && role == 'priest' && isFatherPriestAdminV2();
+      /* محرّر الإعدادات: الأب الكاهن، أو أمين الخدمة بتكليفه في admins/{uid} */
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      let isManager = isActive && role == 'service_manager'
+        && exists(adminPath)
+        && get(adminPath).data.get('role', '') == 'service_manager'
+        && get(adminPath).data.get('active', false) == true
+        && get(adminPath).data.get('accountStatus', '') == 'active'
+        && get(adminPath).data.get('archived', false) != true;
+      let runtimeWritable = (!isSystemReadOnlyV2() && !isSystemMaintenanceV2())
+        || (isActive && role in ['dev', 'developer'] && (
+          (exists(/databases/$(database)/documents/dev/$(request.auth.uid))
+            && get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('active', true) != false
+            && (
+              get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('role', '') in ['dev', 'developer']
+              || 'developer' in get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('roles', [])
+              || 'dev' in get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('roles', [])
+              || get(/databases/$(database)/documents/dev/$(request.auth.uid)).data.get('uid', request.auth.uid) == request.auth.uid
+            ))
+          || (exists(/databases/$(database)/documents/DEV/$(request.auth.uid))
+            && get(/databases/$(database)/documents/DEV/$(request.auth.uid)).data.get('role', '') in ['dev', 'developer'])
+        ));
+      /* مسودة تُعدَّل: النسخة نفسها تبقى مسودة، فلا تخرج من الاعتماد.
+         كان لا يوجد مسار تعديل مسودة أصلًا، فالمسودة تُكتب مرة واحدة وكل حفظ
+         بعدها يُرفض — وهو ما كان يمنع الاعتماد نفسه، لأن المعالج يحفظ المسودة
+         ثم يعتمدها. الشروط هنا نظير شروط الإنشاء: الهوية، والشكل، والمحرّر. */
+      let draftEdit = resource.data.status == 'draft'
+        && request.resource.data.status == 'draft'
+        && (isPriest || isManager)
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.termId == resource.data.termId
+        && request.resource.data.version == resource.data.version
+        && request.resource.data.effectiveFrom is timestamp
+        && request.time < request.resource.data.effectiveFrom
+        && request.resource.data.termStartTs == resource.data.termStartTs;
+      return runtimeWritable
+        && isActive
+        && !(role in ['student', 'graduate'])
+        && (draftEdit || (
+        resource.data.status == 'draft'
+        && request.resource.data.status == 'approved'
+        && isPriest
+        && request.resource.data.approvedByUid == request.auth.uid
+        && request.resource.data.termId == resource.data.termId
+        && request.resource.data.version == resource.data.version
+        && request.resource.data.effectiveFrom is timestamp
+        && request.time < request.resource.data.effectiveFrom
+        && (resource.data.get('midTermChange', false) == false
+          || request.resource.data.effectiveFrom >= resource.data.effectiveFrom)
+        && request.resource.data.termStartTs == resource.data.termStartTs
+        && request.time < resource.data.effectiveFrom
+        && (request.resource.data.get('midTermChange', false) == false
+          ? (request.resource.data.get('approvalPath', 'two_stage') == 'direct_final'
+            ? (request.resource.data.get('directApprovalReason', '') is string
+              && request.resource.data.get('directApprovalReason', '').size() > 0)
+            : (resource.data.get('submittedByUid', '') != request.auth.uid
+              /* الأب الكاهن وحده ينشئ ويعتمد بنفسه، ويُسجَّل المسار priest_self */
+              || (isPriest
+                && request.resource.data.get('approvalPath', '') == 'priest_self')))
+          : (request.resource.data.get('approvalReason', '') is string
+            && request.resource.data.get('approvalReason', '').size() > 0))
+        ));
+    }
+
+    match /termSettings/{versionId} {
+      allow read: if activeUserV2() && (!studentProfile() || resource.data.status == 'approved');
+      allow create: if termSettingsCreateAllowedV2();
+      allow update: if termSettingsUpdateAllowedV2();
+      allow delete: if false;
+    }
+
+    // ─── جدول الامتحانات: نسخة لكل ترم وكتاب، مسودة من أمين الخدمة واعتماد نهائي من الأب الكاهن.
+    //     بعد الاعتماد لا يُعدَّل: التغيير نسخة جديدة تمر بطلب تعديل أثناء الترم.
+    match /examSchedules/{versionId} {
+      /* الدارس يقرأ النسخة المعتمدة وحدها: المسودة لم تُعتمد بعد ولا تخصّه. */
+      allow read: if activeUserV2() && (!studentProfile() || resource.data.status == 'approved');
+      allow create: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && !studentProfile()
+        && (isServiceManagerV2() || isFatherPriestV2())
+        && request.resource.data.termId is string
+        && request.resource.data.bookId is string
+        && request.resource.data.version is int
+        && request.resource.data.version >= 1
+        && request.resource.data.status == 'draft'
+        && request.resource.data.rows is list
+        && request.resource.data.resits is list
+        && request.resource.data.get('days', []) is list
+        && request.resource.data.submittedByUid == request.auth.uid
+        && (request.resource.data.get('midTermChange', false) == false
+          || (request.resource.data.get('changeReason', '') is string
+            && request.resource.data.get('changeReason', '').size() > 0));
+      allow update: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && !studentProfile()
+        && resource.data.status == 'draft'
+        && request.resource.data.status == 'approved'
+        && isFatherPriestV2()
+        && request.resource.data.approvedByUid == request.auth.uid
+        && request.resource.data.termId == resource.data.termId
+        && request.resource.data.bookId == resource.data.bookId
+        && request.resource.data.version == resource.data.version
+        && request.resource.data.rows == resource.data.rows
+        && request.resource.data.resits == resource.data.resits
+        && request.resource.data.get('days', []) == resource.data.get('days', [])
+        && (request.resource.data.get('midTermChange', false) == false
+          || (request.resource.data.get('approvalReason', '') is string
+            && request.resource.data.get('approvalReason', '').size() > 0));
+      allow delete: if false;
+    }
+
+    // ─── سجل التغيير: من غيّر، وماذا تغيّر، وقبل وبعد. يُنشأ فقط، ولا يُعدَّل ولا يُحذف.
+    //     سجل «معتمد» لا يُكتب إلا بطلب قرره الأب الكاهن، فلا يُنتحل اعتماد.
+    match /changeRecords/{changeId} {
+      allow read: if logReaderV2();
+      allow create: if canWriteUnderRuntimeModeV2()
+        && activeUserV2()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.area is string
+        && request.resource.data.target is map
+        && request.resource.data.steps is list
+        && request.resource.data.steps.size() > 0
+        && request.resource.data.path in ['direct', 'approved']
+        && (request.resource.data.path != 'approved'
+          || (request.resource.data.requestId is string
+            && exists(/databases/$(database)/documents/approvalRequests/$(request.resource.data.requestId))
+            && get(/databases/$(database)/documents/approvalRequests/$(request.resource.data.requestId)).data.decidedByUid == request.auth.uid));
+      allow update, delete: if false;
+    }
+
+    /* ─── مرآة حالة نتيجة الترم ─────────────────────────────────
+       يكتبها المحرك مع كل كتابة نتيجة، وتقرأها القواعد لحارس السجل المعتمد.
+       كتابتها للأب الكاهن ومشغّلي المنصة، وللأمين حالة واحدة فقط:
+       pending_approval (اعتماده المبدئي). لا يكتب «معتمدة» ولا «تحت المراجعة»،
+       فلا يفتح القفل بنفسه ولا يفتح سجلًا ليعدّله. لا حذف: مرآة تختفي تُفقد الحماية. */
+    match /termResultStatus/{docId} {
+      allow read: if isGlobalOperatorV2() || isServiceManagerV2()
+        || (activeUserV2() && resource.data.get('studentId', '') != ''
+          && ownStudentRecordV2({ 'studentId': resource.data.get('studentId', '') }));
+      /* الأمين: يحسب ويرفع اعتماده المبدئي، ولا يمسّ نتيجة معتمدة نهائيًا.
+         فتح المعتمدة للأب الكاهن وحده — هو من يقرر أن رقمًا تغيّر. */
+      allow create: if canWriteUnderRuntimeModeV2()
+        && (isPriestV2() || isDeveloperV2() || isPlatformAdminV2()
+          || (isServiceManagerV2() && request.resource.data.status in ['under_review', 'pending_approval']))
+        && request.resource.data.status in ['not_created', 'under_review', 'pending_approval', 'approved', 'correction_requested']
+        /* «معتمدة» يكتبها المعتمِد وحده: الأب الكاهن أو مفوّضه، لا المطوّر */
+        && (request.resource.data.status != 'approved' || canApproveFinalV2(request.resource.data));
+      allow update: if canWriteUnderRuntimeModeV2()
+        && (isPriestV2() || isDeveloperV2() || isPlatformAdminV2()
+          || (isServiceManagerV2()
+            && request.resource.data.status in ['under_review', 'pending_approval']
+            && resource.data.get('status', '') != 'approved'))
+        && request.resource.data.status in ['not_created', 'under_review', 'pending_approval', 'approved', 'correction_requested']
+        && (request.resource.data.status != 'approved' || canApproveFinalV2(request.resource.data));
+      allow delete: if false;
+    }
+
+    // ─── default: رفض أي مجموعة غير معرّفة ────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+  }
+}

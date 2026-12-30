@@ -1,0 +1,26 @@
+{
+  "projects": {
+    "default": "khodam-prod-2027",
+    "v5": "khodam-prod-2027",
+    "archive": "khodam-app-39d79",
+    "khodam-app": "khodam-app-39d79",
+    "staging": "khodam-app-39d79"
+  },
+  "targets": {
+    "khodam-prod-2027": {
+      "hosting": {
+        "v5": [
+          "khodam-prod-2027"
+        ]
+      }
+    },
+    "khodam-app-39d79": {
+      "hosting": {
+        "v3": [
+          "khodam-v3"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

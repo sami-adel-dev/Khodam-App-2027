@@ -1,0 +1,87 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ─── دوال مساعدة ───────────────────────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function ownProfile() {
+      return signedIn() && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function userProfile() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function activeProfile() {
+      return ownProfile() && userProfile().active == true;
+    }
+
+    function staffProfile() {
+      return activeProfile() && userProfile().role != 'student';
+    }
+
+    function superAdmin() {
+      return activeProfile() && userProfile().role in ['admin', 'priest', 'father_priest'];
+    }
+
+    function hasPermission(resource, action) {
+      return superAdmin() || (activeProfile()
+        && userProfile().permissions != null
+        && userProfile().permissions[resource] != null
+        && userProfile().permissions[resource][action] == true);
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    // قيود التحقق الجاهزة لرفع الملفات (نوع الملف المسموح والحجم الأقصى 5MB)
+    function isAllowedImage() {
+      return request.resource != null
+        && request.resource.contentType.matches('image/(jpeg|png|webp)')
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    function isAllowedStudentDocument() {
+      return request.resource != null
+        && (request.resource.contentType.matches('image/(jpeg|png|webp)')
+          || request.resource.contentType == 'application/pdf')
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    // Storage integration is not implemented in the client yet.
+    match /students/{studentId}/{fileName} {
+      allow read, write: if false;
+    }
+
+    // ─── صور الملف الشخصي ─────────────────────────────────────
+    // المسار: profileImages/{userId}/{fileName}
+    match /profileImages/{userId}/{fileName} {
+      allow read, write: if false;
+    }
+
+    // ─── مرفقات النوتة الروحية ────────────────────────────────
+    // المسار: spiritualNotes/{noteId}/{fileName}
+    match /spiritualNotes/{noteId}/{fileName} {
+      allow read, write: if false;
+    }
+
+    // ─── نسخ احتياطية (محظور على العملاء) ──────────────────────
+    // أي رفع من المتصفح محظور — النسخ الاحتياطية تتم من لوحة التحكم فقط
+    match /backups/{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // ─── رفض أي مسار غير معرّف ────────────────────────────────
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+  }
+}

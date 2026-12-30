@@ -1,0 +1,38 @@
+{
+  "name": "khodam-servants-system",
+  "version": "5.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node scripts/test-all.mjs",
+    "test:units": "node scripts/test-all.mjs --units-only",
+    "test:emulator": "node scripts/test-all.mjs --emulator-only",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-khodam-app \"node --test tests/firestore-rules.test.cjs\"",
+    "test:rules:adversarial": "firebase emulators:exec --only firestore --project demo-khodam-adversarial \"node --test tests/firestore-rules-adversarial.test.cjs\"",
+    "test:change-records": "firebase emulators:exec --only firestore --project demo-khodam-change-records \"node --test tests/change-records-emulator.test.cjs\"",
+    "e2e": "node tests/e2e/run.mjs",
+    "e2e:smoke": "node tests/e2e/run.mjs --smoke",
+    "e2e:flows": "node tests/e2e/run.mjs --flows",
+    "e2e:switch": "node tests/e2e/run.mjs --switch",
+    "e2e:scenario": "node tests/e2e/run.mjs --scenario",
+    "e2e:persistence": "node tests/e2e/persistence.mjs",
+    "bootstrap:father-priest": "node scripts/bootstrap-firebase.mjs",
+    "release:version": "node scripts/release-version.mjs",
+    "provision:accounts": "node scripts/provision-accounts.mjs",
+    "provision:managed-account": "node scripts/provision-managed-account.mjs",
+    "account:reset-password": "node scripts/reset-managed-password.mjs",
+    "repair:servant-uids": "node scripts/repair-servant-uids.mjs",
+    "migrate:record-books": "node scripts/backfill-record-books.mjs",
+    "dev:delete-students": "node scripts/delete-students-scope.mjs",
+    "dev:delete-servants": "node scripts/delete-servants-scope.mjs",
+    "dev:reset-system": "node scripts/reset-system.mjs",
+    "dev:audit-auth": "node scripts/developer/audit-auth-firestore.mjs",
+    "reset:terms": "node scripts/reset-terms.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  }
+}

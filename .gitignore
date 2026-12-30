@@ -1,0 +1,51 @@
+# Dependencies & build/runtime logs
+node_modules/
+**/node_modules/
+*.log
+firebase-debug*.log
+firestore-debug*.log
+.firebase/
+
+# Environment variables & local secrets (must never be committed)
+.env
+.env.*
+**/.env
+**/.env.*
+managed-account.json
+*-firebase-adminsdk-*.json
+service-account*.json
+*.pem
+*.key
+
+# Local mobile release / signing keys (must stay outside repository)
+_mobile_release_separate/
+*.keystore
+*.jks
+*.aab
+*.apk
+
+# Local tool caches & screenshots
+.screenshots/
+.qodo/
+.trae-html-share-packages/
+
+# ─── بيانات النسخ الاحتياطية الحساسة ───────────────────────
+# لا ترفع أي ملفات نسخ احتياطي تحتوي على بيانات شخصية إلى المستودع
+backup-data/
+**/backup-data/
+**/backup-data/**/*.json
+*.bak
+*.orig
+*.sql
+*.dump
+khodam-week1-v*/
+khodam-v*-proposal/
+*.zip
+*.patch
+*.patch.txt
+firestore-debug.log
+.firebase/
+.screenshots/
+.trae-html-share-packages/
+_bundles/
+_archive/

@@ -1,0 +1,1046 @@
+# الجزء الخامس: تصميم قاعدة البيانات (Database Schema)
+**مشروع: نظام إعداد خدام**
+
+**الإصدار:** 0.1  
+**الحالة:** مسودة للمراجعة  
+**قاعدة البيانات:** Firebase Cloud Firestore  
+**إدارة الهوية:** Firebase Authentication  
+**العمليات الحساسة:** Firebase Cloud Functions  
+**الملفات والمرفقات:** Firebase Storage عند الحاجة
+
+---
+
+## 1. أهداف تصميم قاعدة البيانات
+
+يجب أن تحقق قاعدة البيانات الأهداف التالية:
+
+1. الاحتفاظ بالتاريخ الأكاديمي والإداري منذ عام 2017 وما بعده.
+2. دعم البرنامج الدراسي المكون من سنتين وأربعة فصول دراسية وأربعة كتب.
+3. دعم دراسة الكتاب الأول والثالث بالتوازي في الترم الأول، والكتاب الثاني والرابع في الترم الثاني.
+4. الاحتفاظ بسجل الطالب نفسه عند انتقاله أو إعادة دراسته لكتاب سبق له دراسته.
+5. الفصل بين بيانات المستخدم وحسابه وصلاحياته وملفه الأكاديمي.
+6. دعم أكثر من مجموعة وخادم وكنترول ومسؤول حضور.
+7. تسجيل الحضور والنوتة والواجبات والدرجات والامتحانات.
+8. دعم المراجعة والاعتماد وطلبات التصحيح والتفويض.
+9. تسجيل جميع العمليات الحساسة في سجل تدقيق لا يسمح بالتعديل العادي.
+10. دعم العمل دون اتصال جزئيًا، مع مزامنة البيانات عند عودة الاتصال.
+11. حماية بيانات الدارسين والدرجات والنوتة الروحية من الوصول غير المصرح به.
+12. دعم التقارير والتصدير والاستيراد دون فقدان البيانات الأصلية.
+
+## 2. الهيكل العام للمجموعات Collections
+
+تقسم قاعدة البيانات إلى المجموعات الرئيسية التالية:
+
+| المجموعة | الغرض |
+|---|---|
+| `users` | بيانات حسابات المستخدمين وحالتها |
+| `roles` | تعريف الأدوار الوظيفية |
+| `permissions` | تعريف الصلاحيات الدقيقة |
+| `userAssignments` | نطاق تكليف كل مستخدم |
+| `delegations` | التفويضات الصادرة من الكاهن |
+| `academicYears` | السنوات الدراسية |
+| `terms` | الفصول الدراسية |
+| `books` | الكتب الدراسية الأربعة |
+| `subjects` | المواد الدراسية |
+| `groups` | مجموعات الدارسين |
+| `students` | الملف الأكاديمي الدائم للدارس |
+| `studentEnrollments` | تسجيل الطالب في كتاب أو ترم أو مجموعة |
+| `applicants` | طلبات الالتحاق |
+| `interviews` | المقابلات ونتائجها |
+| `attendanceSessions` | أيام ومحاضرات الحضور |
+| `attendanceRecords` | سجلات حضور الدارسين |
+| `attendanceCorrectionRequests` | طلبات تصحيح الحضور |
+| `spiritualNotebooks` | سجلات النوتة الروحية |
+| `notebookCorrectionRequests` | طلبات تصحيح النوتة |
+| `assignments` | التكليفات والأبحاث وتحضير الدروس |
+| `assignmentSubmissions` | تسليمات الدارسين |
+| `annualWorkComponents` | مكونات أعمال السنة وأوزانها |
+| `annualWorkScores` | درجات أعمال السنة |
+| `exams` | الامتحانات |
+| `examResults` | نتائج الامتحانات |
+| `academicResults` | النتائج النهائية للدارسين |
+| `approvalRequests` | طلبات الاعتماد العامة |
+| `objections` | اعتراضات الدارسين |
+| `notifications` | الإشعارات |
+| `auditLogs` | سجل العمليات والتعديلات |
+| `importBatches` | عمليات استيراد البيانات |
+| `systemSettings` | إعدادات النظام والقواعد |
+| `ruleVersions` | إصدارات القواعد الأكاديمية |
+| `filesMetadata` | بيانات الملفات المرفوعة |
+
+يتم استخدام معرفات ثابتة وفريدة لكل سجل، مع ربط السجلات ببعضها باستخدام المعرفات المرجعية `IDs` بدلًا من تكرار البيانات كاملة.
+
+## 3. الحسابات والمستخدمون والصلاحيات
+
+### 3.1 مجموعة users
+
+المسار:
+
+`users/{userId}`
+
+يمثل `userId` معرف حساب المستخدم في Firebase Authentication.
+
+الحقول الأساسية:
+
+| الحقل | النوع | الوصف |
+|---|---|---|
+| `uid` | String | معرف Firebase Authentication |
+| `displayName` | String | الاسم الظاهر |
+| `email` | String / Null | البريد الإلكتروني |
+| `phone` | String / Null | رقم الهاتف عند الحاجة |
+| `roleIds` | Array | الأدوار المسندة للمستخدم |
+| `accountStatus` | String | pending / active / suspended / disabled |
+| `activationStatus` | String | حالة التفعيل |
+| `createdAt` | Timestamp | تاريخ الإنشاء |
+| `createdBy` | String | منشئ الحساب |
+| `updatedAt` | Timestamp | آخر تحديث |
+| `lastLoginAt` | Timestamp | آخر دخول |
+| `mustChangePassword` | Boolean | هل يلزم تغيير كلمة المرور؟ |
+
+ملاحظات:
+- لا يتم تخزين كلمة المرور داخل Firestore.
+- إدارة كلمات المرور تتم عبر Firebase Authentication.
+- لا يتم الاعتماد على `roleIds` وحدها لمنح صلاحيات الوصول؛ بل يجب التحقق من نطاق التكليف والصلاحيات الفعلية.
+- لا توضع بيانات حساسة غير لازمة في وثيقة المستخدم العامة.
+
+### 3.2 مجموعة roles
+
+المسار:
+
+`roles/{roleId}`
+
+أمثلة معرفات الأدوار:
+
+- `student`
+- `servant`
+- `attendanceOfficer`
+- `controlOfficer`
+- `serviceAdmin`
+- `monitor`
+- `priest`
+- `systemAdmin`
+- `technicalAdmin`
+
+الحقول:
+
+- `name`
+- `description`
+- `permissionIds`
+- `isSystemRole`
+- `isActive`
+- `createdAt`
+- `updatedAt`
+
+### 3.3 مجموعة permissions
+
+المسار:
+
+`permissions/{permissionId}`
+
+أمثلة:
+
+- `students.view`
+- `students.create`
+- `students.update`
+- `attendance.create`
+- `attendance.view`
+- `attendance.correction.request`
+- `attendance.correction.approve`
+- `attendance.correction.execute`
+- `notebook.view`
+- `notebook.review`
+- `notebook.approve`
+- `grades.create`
+- `grades.update`
+- `grades.correction.request`
+- `grades.correction.approve`
+- `results.finalApprove`
+- `accounts.create`
+- `accounts.activate`
+- `delegations.create`
+- `productionData.temporaryAccess`
+
+تكون الصلاحيات محددة حسب العملية، وليس مجرد صلاحية عامة مثل مدير أو مستخدم.
+
+### 3.4 مجموعة userAssignments
+
+المسار:
+
+`userAssignments/{assignmentId}`
+
+تحدد نطاق عمل كل مستخدم.
+
+الحقول:
+
+- `userId`
+- `roleId`
+- `centerId`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `groupId`
+- `subjectId`
+- `taskIds`
+- `validFrom`
+- `validUntil`
+- `status`
+- `assignedBy`
+- `createdAt`
+
+يسمح بوجود أكثر من تكليف للمستخدم الواحد، مثل خادم مسؤول عن مجموعتين أو خادم يعمل في أكثر من كتاب، مع تحديد صلاحيات كل تكليف على حدة.
+
+## 4. التفويضات والاعتمادات
+
+### 4.1 مجموعة delegations
+
+المسار:
+
+`delegations/{delegationId}`
+
+الحقول:
+
+- `delegationId`
+- `issuedBy` – معرف الكاهن المسؤول.
+- `delegateUserId` – الشخص المفوض.
+- `delegateRoleId` – دوره.
+- `permissionIds` – الصلاحيات المفوضة.
+- `decisionTypes` – أنواع القرارات التي يسمح له باعتمادها.
+- `scope` – نطاق التفويض.
+- `reason` – سبب التفويض.
+- `startAt`
+- `expiresAt`
+- `status` – active / expired / revoked.
+- `createdAt`
+- `revokedAt`
+- `revokedBy`
+
+قواعد إلزامية:
+
+1. لا يمكن إنشاء تفويض دون تاريخ انتهاء.
+2. لا يمكن استخدام التفويض بعد انتهاء مدته.
+3. لا يمكن للمفوض منح صلاحيات تتجاوز صلاحيات الكاهن الأصلية.
+4. لا يمكن للمفوض إعادة تفويض صلاحياته تلقائيًا.
+5. يجب التحقق من التفويض عند تنفيذ عملية الاعتماد نفسها.
+6. يجب تسجيل معرف التفويض في سجل كل قرار تم اعتماده بموجبه.
+
+### 4.2 مجموعة approvalRequests
+
+المسار:
+
+`approvalRequests/{requestId}`
+
+تستخدم لطلبات الاعتماد والتصحيح التي تتطلب مرورها بأكثر من طرف.
+
+الحقول:
+
+- `requestType`
+- `targetCollection`
+- `targetId`
+- `requestedBy`
+- `requestedAction`
+- `oldValue`
+- `proposedValue`
+- `reason`
+- `currentStatus`
+- `reviewSteps`
+- `currentReviewerId`
+- `createdAt`
+- `updatedAt`
+- `completedAt`
+
+كل خطوة مراجعة تسجل:
+- `reviewerId`
+- `action`
+- `decision`
+- `notes`
+- `timestamp`
+- `delegationId` عند استخدام تفويض.
+
+تستخدم هذه المجموعة في طلبات التصحيح والاعتماد التي تحتاج إلى سير موافقات، مع الاحتفاظ بتاريخ جميع المراحل.
+
+## 5. الهيكل الأكاديمي
+
+### 5.1 مجموعة academicYears
+
+المسار:
+
+`academicYears/{academicYearId}`
+
+الحقول:
+
+- `name`
+- `startDate`
+- `endDate`
+- `status`
+- `createdAt`
+- `createdBy`
+
+يجب دعم السنوات التاريخية من 2017، وعدم افتراض أن كل السنوات لها نفس تواريخ البداية والنهاية.
+
+### 5.2 مجموعة terms
+
+المسار:
+
+`terms/{termId}`
+
+الحقول:
+
+- `academicYearId`
+- `termNumber`
+- `name`
+- `startDate`
+- `endDate`
+- `status`
+- `ruleVersionId`
+
+يرتبط كل ترم بسنة دراسية وإصدار القواعد الأكاديمية المستخدم فيه.
+
+### 5.3 مجموعة books
+
+المسار:
+
+`books/{bookId}`
+
+الحقول:
+
+- `bookNumber`
+- `name`
+- `description`
+- `sequence`
+- `isActive`
+
+توجد أربعة كتب رئيسية، مع إمكانية الاحتفاظ بتعريفات الكتب التاريخية عند الحاجة.
+
+### 5.4 مجموعة subjects
+
+المسار:
+
+`subjects/{subjectId}`
+
+الحقول:
+
+- `name`
+- `code`
+- `description`
+- `isActive`
+- `sortOrder`
+
+### 5.5 مجموعة groups
+
+المسار:
+
+`groups/{groupId}`
+
+الحقول:
+
+- `name`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `groupType`
+- `servantIds`
+- `status`
+- `createdAt`
+
+يجب السماح بأكثر من مجموعة للكتاب نفسه، وربط الخدام بالمجموعات حسب التكليف.
+
+## 6. ملفات الدارسين والالتحاق
+
+### 6.1 مجموعة students
+
+المسار:
+
+`students/{studentId}`
+
+يمثل ملف الدارس الدائم طوال فترة وجوده في الخدمة، ولا ينشأ ملف جديد لمجرد إعادة كتاب أو الانتقال إلى دفعة جديدة.
+
+الحقول:
+
+- `studentCode`
+- `fullName`
+- `birthDate` عند الحاجة.
+- `gender` عند الحاجة.
+- `contactInfo`
+- `guardianInfo` عند الحاجة.
+- `firstEnrollmentDate`
+- `currentAcademicStatus`
+- `profilePhotoPath`
+- `createdAt`
+- `createdBy`
+- `updatedAt`
+
+حالات الدارس الأكاديمية تشمل الحالات المعتمدة في متطلبات النظام، مثل:
+- مستمر.
+- مؤجل.
+- غير نشط.
+- مستمع.
+- عائد.
+- متخرج.
+- منسحب.
+- موقوف.
+
+لا يتم استخدام حالة الحساب بدلًا من الحالة الأكاديمية؛ فالحساب قد يكون نشطًا بينما الدارس مؤجل دراسيًا.
+
+### 6.2 مجموعة studentEnrollments
+
+المسار:
+
+`studentEnrollments/{enrollmentId}`
+
+تسجل كل محاولة التحاق للدارس بكتاب أو ترم أو مجموعة.
+
+الحقول:
+
+- `studentId`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `groupId`
+- `attemptNumber`
+- `enrollmentType` – new / repeat / return / listener.
+- `enrollmentStatus`
+- `startDate`
+- `endDate`
+- `previousEnrollmentId`
+- `createdAt`
+- `createdBy`
+
+هذا التصميم يضمن:
+- الاحتفاظ بملف واحد للطالب.
+- إمكانية دراسة الكتاب أكثر من مرة.
+- عدم حذف درجات المحاولة السابقة.
+- ربط الطالب بالدفعة الجديدة عند إعادة الكتاب.
+- استخراج سجل أكاديمي كامل لكل دارس.
+
+### 6.3 مجموعة applicants
+
+المسار:
+
+`applicants/{applicantId}`
+
+الحقول:
+
+- `fullName`
+- `contactInfo`
+- `applicationCode`
+- `applicationDate`
+- `applicationStatus`
+- `preferredInterviewDate`
+- `createdAt`
+- `reviewedBy`
+- `decision`
+- `linkedStudentId` بعد القبول.
+
+لا ينشأ ملف دارس رسمي قبل القبول النهائي.
+
+### 6.4 مجموعة interviews
+
+المسار:
+
+`interviews/{interviewId}`
+
+الحقول:
+
+- `applicantId`
+- `interviewerIds`
+- `interviewDate`
+- `interviewType`
+- `attendanceStatus`
+- `evaluation`
+- `recommendation`
+- `decisionStatus`
+- `notes`
+- `createdAt`
+
+يجب تقييد الوصول إلى ملاحظات المقابلة بحسب الصلاحيات، وعدم عرضها لكل المستخدمين.
+
+## 7. الحضور والغياب
+
+### 7.1 مجموعة attendanceSessions
+
+المسار:
+
+`attendanceSessions/{sessionId}`
+
+تمثل يوم الدراسة أو المحاضرة.
+
+الحقول:
+
+- `academicYearId`
+- `termId`
+- `bookId`
+- `groupId`
+- `sessionDate`
+- `sessionNumber`
+- `startTime`
+- `endTime`
+- `sessionStatus`
+- `createdBy`
+
+يجب دعم يوم السبت الذي يحتوي على محاضرتين، مع إمكانية حساب الحضور حسب المحاضرة أو اليوم وفق القاعدة المعتمدة.
+
+### 7.2 مجموعة attendanceRecords
+
+المسار:
+
+`attendanceRecords/{recordId}`
+
+الحقول:
+
+- `studentId`
+- `enrollmentId`
+- `sessionId`
+- `attendanceStatus`
+- `arrivalTime`
+- `absenceUnits`
+- `attendanceUnits`
+- `recordedBy`
+- `recordedAt`
+- `approvalStatus`
+- `correctionVersion`
+
+يتم الاحتفاظ بسجل الحضور لكل محاضرة، مع إمكانية حساب الحضور اليومي والفصلي من السجلات الأصلية.
+
+### 7.3 مجموعة attendanceCorrectionRequests
+
+المسار:
+
+`attendanceCorrectionRequests/{requestId}`
+
+الحقول:
+
+- `attendanceRecordId`
+- `requestedBy`
+- `oldValue`
+- `proposedValue`
+- `reason`
+- `serviceAdminDecision`
+- `serviceAdminId`
+- `controlDecision`
+- `controlOfficerId`
+- `executionStatus`
+- `createdAt`
+- `completedAt`
+
+مسار العمل:
+مسؤول الحضور يطلب التصحيح ← مسؤول إعداد الخدمة يوافق أو يرفض ← الكنترول ينفذ بعد الموافقة.
+
+لا يتم استبدال السجل القديم دون الاحتفاظ بأثر التعديل.
+
+## 8. النوتة الروحية
+
+### 8.1 مجموعة spiritualNotebooks
+
+المسار:
+
+`spiritualNotebooks/{notebookId}`
+
+يمثل سجل النوتة الخاص بالدارس خلال فترة محددة.
+
+الحقول:
+
+- `studentId`
+- `enrollmentId`
+- `academicYearId`
+- `termId`
+- `notebookDate`
+- `prayerCompleted`
+- `gospelCompleted`
+- `massCompleted`
+- `confessionCompleted`
+- `communionCompleted`
+- `submissionStatus`
+- `servantReviewStatus`
+- `servantReviewerId`
+- `servantReviewedAt`
+- `controlReviewStatus`
+- `controlReviewerId`
+- `controlReviewedAt`
+- `version`
+- `createdAt`
+- `updatedAt`
+
+يجب عدم تسجيل تفاصيل الاعتراف أو أي محتوى روحي حساس غير مطلوب؛ يقتصر التخزين على مؤشرات الإنجاز اللازمة لتطبيق القواعد.
+
+### 8.2 مجموعة notebookCorrectionRequests
+
+المسار:
+
+`notebookCorrectionRequests/{requestId}`
+
+الحقول:
+
+- `notebookId`
+- `requestedBy`
+- `reason`
+- `oldValue`
+- `proposedValue`
+- `priestApprovalStatus`
+- `priestId`
+- `executionStatus`
+- `createdAt`
+- `completedAt`
+
+أي تعديل بعد اعتماد الكنترول يتطلب موافقة الكاهن أو مفوضه رسميًا ضمن نطاق التفويض.
+
+### 8.3 حماية النوتة
+
+- الدارس يرى نوتته فقط.
+- الخادم يرى النوتات المسندة إليه.
+- الكنترول يرى النوتات التي تدخل في نطاق عمله.
+- مسؤول إعداد الخدمة يستطيع الاطلاع على جميع بيانات النوتة.
+- المراقب لا يستطيع الوصول إلى النوتة الروحية.
+- الكاهن يستطيع مراجعة الحالات التي تتطلب تدخله.
+
+يجب تطبيق هذه القيود في Firestore Security Rules وفي Cloud Functions.
+
+## 9. التكليفات والأبحاث وتحضير الدروس
+
+### 9.1 مجموعة assignments
+
+المسار:
+
+`assignments/{assignmentId}`
+
+الحقول:
+
+- `title`
+- `description`
+- `assignmentType`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `subjectId`
+- `groupId`
+- `maxScore`
+- `assignedBy`
+- `startDate`
+- `dueDate`
+- `status`
+
+### 9.2 مجموعة assignmentSubmissions
+
+المسار:
+
+`assignmentSubmissions/{submissionId}`
+
+الحقول:
+
+- `assignmentId`
+- `studentId`
+- `enrollmentId`
+- `submissionText`
+- `filePaths`
+- `submittedAt`
+- `reviewStatus`
+- `reviewerId`
+- `score`
+- `feedback`
+- `approvedAt`
+
+يستطيع الدارس تقديم التكليف، ويقوم المسؤول المختص بالمراجعة والتقييم وفق نطاقه.
+
+## 10. أعمال السنة والدرجات
+
+### 10.1 مجموعة annualWorkComponents
+
+المسار:
+
+`annualWorkComponents/{componentId}`
+
+تعرف مكونات أعمال السنة.
+
+الحقول:
+
+- `name`
+- `description`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `weight`
+- `maxScore`
+- `isMandatory`
+- `calculationMethod`
+- `ruleVersionId`
+- `isActive`
+
+تدعم المكونات:
+- مسابقات الكتاب المقدس.
+- مسابقات الكتاب الدراسي.
+- تحضير الدروس.
+- اللغة القبطية.
+- مكونات إضافية يتم اعتمادها.
+
+لا تثبت الأوزان النهائية في الكود؛ بل تخزن في إعدادات القواعد وإصدارها المعتمد.
+
+### 10.2 مجموعة annualWorkScores
+
+المسار:
+
+`annualWorkScores/{scoreId}`
+
+الحقول:
+
+- `studentId`
+- `enrollmentId`
+- `componentId`
+- `rawScore`
+- `maxScore`
+- `weightedScore`
+- `bonusScore`
+- `penaltyScore`
+- `finalComponentScore`
+- `enteredBy`
+- `reviewedBy`
+- `approvalStatus`
+- `ruleVersionId`
+- `createdAt`
+- `updatedAt`
+
+يجب الاحتفاظ بالدرجة الخام والدرجة الموزونة وأي إضافات أو خصومات بصورة منفصلة، لتسهيل المراجعة وإعادة حساب التقارير عند الحاجة.
+
+## 11. الامتحانات والنتائج
+
+### 11.1 مجموعة exams
+
+المسار:
+
+`exams/{examId}`
+
+الحقول:
+
+- `name`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `subjectId`
+- `examDate`
+- `maxScore`
+- `passScore`
+- `eligibilityRuleVersionId`
+- `status`
+- `createdBy`
+
+### 11.2 مجموعة examResults
+
+المسار:
+
+`examResults/{resultId}`
+
+الحقول:
+
+- `examId`
+- `studentId`
+- `enrollmentId`
+- `rawScore`
+- `finalScore`
+- `enteredBy`
+- `reviewedBy`
+- `approvalStatus`
+- `correctionVersion`
+- `createdAt`
+- `updatedAt`
+
+### 11.3 مجموعة academicResults
+
+المسار:
+
+`academicResults/{academicResultId}`
+
+الحقول:
+
+- `studentId`
+- `enrollmentId`
+- `academicYearId`
+- `termId`
+- `bookId`
+- `annualWorkPercentage`
+- `attendancePercentage`
+- `spiritualEligibilityStatus`
+- `examEligibilityStatus`
+- `subjectResults`
+- `overallResult`
+- `finalStatus`
+- `ruleVersionId`
+- `approvalStatus`
+- `approvedBy`
+- `approvedAt`
+- `delegationId`
+- `createdAt`
+- `updatedAt`
+
+لا تعتبر النتيجة نهائية لمجرد إدخال الدرجات؛ بل تمر بمراحل الإدخال والمراجعة والاعتماد.
+
+يجب الاحتفاظ بنسخة معتمدة من النتيجة وعدم تعديلها مباشرةً بعد اعتمادها. أي تصحيح لاحق ينشئ سجل تغيير موثقًا.
+
+## 12. الاعتراضات والإشعارات
+
+### 12.1 مجموعة objections
+
+المسار:
+
+`objections/{objectionId}`
+
+الحقول:
+
+- `studentId`
+- `enrollmentId`
+- `relatedRecordType`
+- `relatedRecordId`
+- `submittedTo`
+- `description`
+- `status`
+- `assignedTo`
+- `decision`
+- `decisionReason`
+- `createdAt`
+- `resolvedAt`
+
+يسجل مسؤول إعداد الخدمة الاعتراض الرسمي نيابةً عن الدارس بعد استلامه منه، ثم يحيله للمختص.
+
+### 12.2 مجموعة notifications
+
+المسار:
+
+`notifications/{notificationId}`
+
+الحقول:
+
+- `recipientUserId`
+- `title`
+- `body`
+- `notificationType`
+- `relatedRecordId`
+- `isRead`
+- `createdAt`
+- `readAt`
+
+يجب ألا تحتوي الإشعارات على بيانات حساسة أكثر مما يلزم.
+
+## 13. سجل التدقيق
+
+### مجموعة auditLogs
+
+المسار:
+
+`auditLogs/{logId}`
+
+الحقول:
+
+- `actorUserId`
+- `actorRoleId`
+- `action`
+- `targetCollection`
+- `targetId`
+- `oldValue`
+- `newValue`
+- `reason`
+- `requestId`
+- `approvalId`
+- `delegationId`
+- `source`
+- `createdAt`
+
+قواعد أساسية:
+
+1. لا يستطيع المستخدم العادي تعديل أو حذف سجل التدقيق.
+2. لا يسمح بإنشاء سجل تدقيق من الواجهة الأمامية بصورة يمكن التلاعب بمحتواها.
+3. تسجل العمليات الحساسة من خلال Cloud Functions أو مسار موثوق.
+4. يتم تسجيل هوية المنفذ والموافق والوقت والسبب.
+5. لا يتم حذف السجلات التاريخية عند إيقاف حساب المستخدم.
+
+## 14. الاستيراد والملفات
+
+### 14.1 مجموعة importBatches
+
+المسار:
+
+`importBatches/{batchId}`
+
+الحقول:
+
+- `fileName`
+- `fileType`
+- `sourceYear`
+- `targetCollection`
+- `uploadedBy`
+- `totalRows`
+- `validRows`
+- `invalidRows`
+- `duplicateRows`
+- `importStatus`
+- `validationReport`
+- `approvedBy`
+- `createdAt`
+- `completedAt`
+
+يجب أن يمر الاستيراد بمراحل:
+رفع الملف ← فحص الأعمدة والبيانات ← اكتشاف التكرارات ← تقرير أخطاء ← موافقة مسؤول مخول ← تنفيذ الاستيراد ← تسجيل النتيجة.
+
+لا يتم استيراد البيانات مباشرةً إلى السجلات الرسمية دون مراجعة واعتماد.
+
+### 14.2 مجموعة filesMetadata
+
+المسار:
+
+`filesMetadata/{fileId}`
+
+الحقول:
+
+- `storagePath`
+- `fileName`
+- `mimeType`
+- `fileSize`
+- `ownerUserId`
+- `relatedCollection`
+- `relatedRecordId`
+- `uploadedAt`
+- `uploadedBy`
+- `accessScope`
+
+يتم تخزين الملفات في Firebase Storage، وتخزن بياناتها المرجعية فقط في Firestore.
+
+## 15. إعدادات النظام وإصدارات القواعد
+
+### 15.1 مجموعة systemSettings
+
+المسار:
+
+`systemSettings/{settingId}`
+
+تحتوي على الإعدادات العامة، مثل:
+- اسم المركز.
+- حدود التسجيل والتفعيل.
+- توقيتات الدراسة.
+- إعدادات الإشعارات.
+- دورية مراجعة النوتة.
+- إعدادات العمل دون اتصال.
+- إعدادات عرض التقارير.
+
+### 15.2 مجموعة ruleVersions
+
+المسار:
+
+`ruleVersions/{ruleVersionId}`
+
+الحقول:
+
+- `ruleType`
+- `academicYearId`
+- `termId`
+- `versionNumber`
+- `rules`
+- `effectiveFrom`
+- `effectiveTo`
+- `status`
+- `createdBy`
+- `approvedBy`
+- `approvedAt`
+
+يجب ربط كل نتيجة أو تقييم أو عملية حسابية بإصدار القواعد الذي استخدم عند احتسابها.
+
+أي تعديل في القواعد مستقبلاً لا يؤدي إلى إعادة حساب النتائج التاريخية المعتمدة تلقائيًا.
+
+## 16. العلاقات بين المجموعات
+
+العلاقات الأساسية:
+
+- المستخدم يرتبط بأدوار وتكليفات.
+- التكليف يرتبط بسنة أو ترم أو كتاب أو مجموعة أو مادة.
+- الدارس يمتلك ملفًا دائمًا.
+- ملف الدارس يرتبط بمحاولات التحاق متعددة.
+- كل محاولة التحاق ترتبط بسنة وترم وكتاب ومجموعة.
+- الحضور يرتبط بمحاولة التحاق وبجلسة حضور.
+- النوتة ترتبط بالدارس ومحاولة الالتحاق والفترة الزمنية.
+- التكليف يرتبط بالمادة والكتاب والمجموعة.
+- التسليم يرتبط بالتكليف والدارس.
+- درجات أعمال السنة ترتبط بمكونات محددة.
+- نتائج الامتحانات ترتبط بالامتحان والدارس ومحاولة الالتحاق.
+- النتيجة النهائية ترتبط بمحاولة الالتحاق وإصدار القواعد.
+- طلبات التصحيح ترتبط بالسجل الأصلي وبسير الاعتماد.
+- التفويض يرتبط بالكاهن والمفوض والصلاحيات والنطاق.
+- سجل التدقيق يرتبط بالعملية والمستخدم والسجل المتأثر.
+
+## 17. ضوابط الأمان في Firestore
+
+يجب تصميم Firestore Security Rules وفق المبادئ التالية:
+
+1. لا يسمح بالوصول دون تسجيل دخول.
+2. يتم التحقق من حالة الحساب.
+3. يتم التحقق من الدور والصلاحية ونطاق التكليف.
+4. الدارس يستطيع قراءة بياناته فقط، وفق قواعد كل نوع من البيانات.
+5. المراقب لا يستطيع قراءة وثائق الدرجات الفردية أو النوتة الروحية.
+6. الخادم لا يستطيع الوصول إلا إلى الطلاب والبيانات المسندة إليه.
+7. مسؤول الحضور يستطيع تسجيل الحضور ورفع طلبات التصحيح، ولا ينفذ التصحيح المعتمد بنفسه.
+8. مسؤول الكنترول لا ينفذ تعديلًا يتطلب موافقة مسؤول إعداد الخدمة أو الكاهن دون وجود الاعتماد المطلوب.
+9. لا يسمح بتعديل النتائج النهائية المعتمدة مباشرةً.
+10. لا يسمح بتعديل أو حذف سجل التدقيق.
+11. يتم التحقق من صلاحية التفويض ومدته عند كل عملية اعتماد مفوضة.
+12. عمليات إنشاء الحسابات والصلاحيات الحساسة تنفذ من مسارات موثوقة.
+
+**تنبيه تقني:** لا يكفي إخفاء الصفحات والأزرار من واجهة React؛ يجب أن تمنع قواعد Firestore وCloud Functions الوصول غير المصرح به حتى عند محاولة استخدام Firebase SDK مباشرةً.
+
+## 18. دعم العمل دون اتصال
+
+يجب دعم العمل دون اتصال جزئيًا من خلال Firestore Persistent Cache وIndexedDB.
+
+ضوابط مهمة:
+
+- السماح بقراءة البيانات المخزنة مؤقتًا حسب صلاحيات المستخدم.
+- تسجيل العمليات التي تحتاج إلى مزامنة.
+- عدم اعتبار العملية معتمدة نهائيًا قبل تأكيد المزامنة والتحقق من صلاحياتها.
+- استخدام معرفات فريدة لكل عملية لتجنب تكرار التسجيل.
+- عدم السماح بتمرير موافقات حساسة من جهاز غير متصل دون تحقق خادمي.
+- تسجيل تعارضات المزامنة وعدم الكتابة فوق البيانات المعتمدة بصمت.
+- استخدام سجلات أحداث مستقلة للحضور والتصحيحات بدل الاعتماد على تعديل وثيقة واحدة من عدة أجهزة.
+
+يجب اختبار سيناريوهات انقطاع الإنترنت وتعارض التعديلات قبل اعتماد النظام.
+
+## 19. قواعد تصميم مهمة
+
+1. عدم وضع جميع بيانات الدارس داخل وثيقة واحدة ضخمة.
+2. عدم تخزين جميع سجلات الحضور أو النوتة في Array داخل وثيقة واحدة.
+3. استخدام Collections مستقلة للسجلات المتكررة.
+4. استخدام Transactions عند الحاجة إلى تحديث أكثر من سجل مرتبط في عملية واحدة.
+5. استخدام Cloud Functions للعمليات الحساسة والتحقق من الصلاحيات.
+6. استخدام Pagination عند عرض أعداد كبيرة من السجلات.
+7. تصميم Indexes للاستعلامات المتكررة.
+8. الاحتفاظ بإصدارات القواعد والحسابات السابقة.
+9. عدم حذف السجلات الأكاديمية التاريخية حذفًا نهائيًا.
+10. تحديد سياسة نسخ احتياطي واستعادة للبيانات.
+11. استخدام حقول `createdAt` و`updatedAt` بتوقيت الخادم.
+12. تحديد سياسة الاحتفاظ بالملفات والبيانات الحساسة.
+
+## 20. الاستعلامات الرئيسية التي يجب أن تدعمها القاعدة
+
+- عرض ملف الدارس وسجله الأكاديمي الكامل.
+- عرض الطلاب المسجلين في كتاب معين خلال ترم محدد.
+- عرض الطلاب الذين يعيدون دراسة كتاب سابق.
+- عرض الحضور والغياب لدارس خلال فترة محددة.
+- حساب نسبة الحضور حسب المحاضرات أو الأيام وفق القاعدة المعتمدة.
+- استخراج النوتة الروحية الشهرية والأسبوعية.
+- عرض النوتات التي تنتظر مراجعة الخادم أو الكنترول.
+- استخراج درجات أعمال السنة لكل دارس ومكون.
+- استخراج نتائج الامتحانات حسب الكتاب والمادة.
+- تحديد الدارسين غير المؤهلين للامتحان وأسباب عدم الأهلية.
+- عرض النتائج التي تنتظر الاعتماد النهائي.
+- عرض طلبات التصحيح المعلقة حسب المسؤول المختص.
+- عرض التفويضات السارية والمنتهية.
+- استخراج سجل تدقيق مستخدم أو دارس أو عملية.
+- استخراج تقارير الدفعات والسنوات منذ 2017.
+
+## 21. نقاط يجب حسمها قبل اعتماد التصميم النهائي
+
+1. هل نستخدم `centerId` من البداية لدعم مركز واحد حاليًا مع إمكانية إضافة مراكز مستقبلًا، أم يكون النظام لمركز واحد فقط دون تعدد المراكز؟
+2. هل يكون `studentCode` ثابتًا مدى الحياة ولا يتغير عند الانتقال بين الكتب والدفعات؟
+3. هل يسمح للدارس بامتلاك حساب واحد فقط حتى لو كان له أكثر من محاولة أو كتاب؟
+4. هل يتم حفظ صور الدارسين والمرفقات في Firebase Storage، أم نكتفي بالملفات الضرورية فقط؟
+5. هل نحتاج إلى تخزين نسخة تاريخية من كل نتيجة معتمدة مستقلة عن السجلات الأصلية، أم يكفي سجل النتيجة مع سجل التعديلات؟
+6. هل تريد فصل بيانات النوتة الروحية في Collection مستقلة بصلاحيات مشددة، أم يكفي تطبيق صلاحيات الوثائق الحالية؟
+7. هل يتم تسجيل كل عملية حضور كحدث مستقل غير قابل للتعديل، وتتم التصحيحات بإضافة أحداث تصحيحية بدل تغيير السجل الأصلي؟
+8. ما سياسة الاحتفاظ بنسخ الملفات المرفوعة وسجلات الاستيراد القديمة؟
+
+---
+
+**حالة الجزء الخامس:** الإصدار 0.1 – مسودة تصميم أولية.  
+لا يتم اعتماد أسماء المجموعات والحقول نهائيًا قبل مراجعة القرارات المفتوحة واختبار الاستعلامات وقواعد الأمان وسيناريوهات العمل دون اتصال.
