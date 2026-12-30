@@ -1489,7 +1489,11 @@ service cloud.firestore {
             && request.resource.data.status in ['under_review', 'pending_approval']
             && resource.data.get('status', '') != 'approved'))
         && request.resource.data.status in ['not_created', 'under_review', 'pending_approval', 'approved', 'correction_requested']
-        && (request.resource.data.status != 'approved' || canApproveFinalV2(request.resource.data));
+        && (request.resource.data.status != 'approved' || canApproveFinalV2(request.resource.data))
+        /* نتيجة معتمدة نهائيًا: لا يمسّها إلا المعتمِد (الأب الكاهن أو مفوّضه).
+           كان المطوّر وأدمن المنصة يعيدانها إلى under_review فيُفتح قفل السجل
+           المعتمد ويُعدَّل رقم معتمد — وهو ما لا يجوز لصلاحية تشغيلية. */
+        && (resource.data.get('status', '') != 'approved' || canApproveFinalV2(request.resource.data));
       allow delete: if false;
     }
 
