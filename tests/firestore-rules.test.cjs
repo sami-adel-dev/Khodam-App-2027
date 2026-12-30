@@ -231,6 +231,18 @@ test.before(async () => {
       ])
     });
 
+    /* أمين مساعد بلا أي تفويض: لا students.create ولا students.edit،
+       فيُرفض إنشاء الدارس والخريج خارج ما فُوّض به */
+    await setDoc(doc(db, 'users/assistant-nogrant'), {
+      uid: 'assistant-nogrant', active: true, accountStatus: 'active', role: 'assistant_service_manager'
+    });
+    await setDoc(doc(db, 'admins/assistant-nogrant'), {
+      uid: 'assistant-nogrant', role: 'assistant_service_manager', active: true, accountStatus: 'active', archived: false
+    });
+    await setDoc(doc(db, 'authorizations/assistant-nogrant'), {
+      permissions: {}
+    });
+
     /* دارس نشط: لا يكتب سجلاً */
     await setDoc(doc(db, 'users/student-own'), {
       uid: 'student-own', active: true, accountStatus: 'active', role: 'student', name: 'دارس', studentId: 'S-PROMOTE'
@@ -521,16 +533,35 @@ emuTest('users cannot promote their own account or delete account records', asyn
   await assertFails(deleteDoc(doc(db, 'users/teacher')));
 });
 
-emuTest('admin is operationally privileged but cannot create priest or leadership accounts', async () => {
+emuTest('the platform admin is operationally privileged but cannot create academic, service or leadership accounts', async () => {
   const db = testEnv.authenticatedContext('admin').firestore();
-  await assertSucceeds(managedAccountBatch(db, {
+  /* قرار P1: أدمن المنصة ليس ضمن تسلسل إنشاء الحسابات — لا دارس ولا خادم ولا خريج.
+     (كان الاختبار يسمح له بإنشاء دارس؛ صار توقّعه الرفض وفق القرار الوظيفي المعتمد.) */
+  await assertFails(managedAccountBatch(db, {
     uid: 'admin-student', role: 'student', profileId: 'admin-created'
+  }).commit());
+  await assertFails(managedAccountBatch(db, {
+    uid: 'admin-servant', role: 'servant', profileId: 'admin-servant'
+  }).commit());
+  await assertFails(managedAccountBatch(db, {
+    uid: 'admin-graduate', role: 'graduate', profileId: 'admin-graduate'
+  }).commit());
+  /* ولا حساب قيادي (أمين خدمة/مساعد) ولا أب كاهن */
+  await assertFails(managedAccountBatch(db, {
+    uid: 'admin-manager', role: 'service_manager', profileId: 'admin-manager'
   }).commit());
   await assertFails(setDoc(doc(db, 'users/priest-candidate'), {
     name: 'Candidate', role: 'priest', active: true, accountStatus: 'active'
   }));
   await assertFails(setDoc(doc(db, 'admins/priest-candidate'), {
     uid: 'priest-candidate', role: 'priest', active: true, accountStatus: 'active'
+  }));
+
+  /* ويبقى مشغّلًا: القراءة والكتابة التشغيلية غير المرتبطة بإنشاء الحسابات */
+  await assertSucceeds(getDoc(doc(db, 'users/teacher')));
+  await assertSucceeds(getDoc(doc(db, 'students/s1')));
+  await assertSucceeds(setDoc(doc(db, 'termResultStatus/admin-op-1'), {
+    studentId: 's1', termId: 'T-admin-op', status: 'under_review'
   }));
 });
 
@@ -591,6 +622,70 @@ emuTest('a scoped assistant writes students and graduates only inside his class 
     id: 'grad-new-out', uid: 'grad-new-out-user', name: 'خريج جديد', email: 'grad-new-out@example.com',
     classGroup: 'السنة الثانية', batchYear: 'السنة الثانية'
   }));
+});
+
+/* ─── P0: ارتداد نطاق الأمين المساعد عند إنشاء الدارسين ─────────────
+   أُزيل السماح العام (isAssistantV2) من canCreateStudentV2، فصار الأمين
+   المساعد يعتمد تفويض students.create المقيّد بالفصل وحده. */
+emuTest('P0: a scoped assistant creates a student only inside his class scope', async () => {
+  const scoped = testEnv.authenticatedContext('assistant-scoped').firestore();
+
+  /* داخل نطاق فصله: نجاح */
+  await assertSucceeds(managedAccountBatch(scoped, {
+    uid: 'p0-asst-in', role: 'student', profileId: 'p0-asst-in',
+    profile: { classGroup: 'السنة الأولى' }
+  }).commit());
+
+  /* خارج نطاق فصله (بلا فصل): رفض */
+  await assertFails(managedAccountBatch(scoped, {
+    uid: 'p0-asst-noclass', role: 'student', profileId: 'p0-asst-noclass'
+  }).commit());
+
+  /* في فصل آخر: رفض */
+  await assertFails(managedAccountBatch(scoped, {
+    uid: 'p0-asst-other', role: 'student', profileId: 'p0-asst-other',
+    profile: { classGroup: 'السنة الثانية' }
+  }).commit());
+});
+
+emuTest('P0: an assistant with no students delegation cannot create a student or a graduate', async () => {
+  const nogrant = testEnv.authenticatedContext('assistant-nogrant').firestore();
+
+  /* بلا أي تفويض: لا دارس */
+  await assertFails(managedAccountBatch(nogrant, {
+    uid: 'p0-nogrant-student', role: 'student', profileId: 'p0-nogrant-student',
+    profile: { classGroup: 'السنة الأولى' }
+  }).commit());
+  /* ولا خريج */
+  await assertFails(setDoc(doc(nogrant, 'graduates/p0-nogrant-grad'), {
+    id: 'p0-nogrant-grad', uid: 'p0-nogrant-grad-user', name: 'خريج', email: 'p0-nogrant-grad@example.com',
+    classGroup: 'السنة الأولى', batchYear: 'السنة الأولى'
+  }));
+});
+
+emuTest('P0: the assistant creates a servant per the approved delegation but never a leadership or developer account', async () => {
+  const assistantDb = testEnv.authenticatedContext('assistant-mgr').firestore();
+  const scoped = testEnv.authenticatedContext('assistant-scoped').firestore();
+
+  /* خادم: وفق التفويض المعتمد للأمين المساعد */
+  await assertSucceeds(managedAccountBatch(assistantDb, {
+    uid: 'p0-asst-servant', role: 'servant', profileId: 'p0-asst-servant'
+  }).commit());
+
+  /* حساب قيادي (أمين خدمة/مساعد): رفض */
+  await assertFails(managedAccountBatch(scoped, {
+    uid: 'p0-asst-manager', role: 'service_manager', profileId: 'p0-asst-manager'
+  }).commit());
+  await assertFails(managedAccountBatch(scoped, {
+    uid: 'p0-asst-assistant', role: 'assistant_service_manager', profileId: 'p0-asst-assistant'
+  }).commit());
+  /* حساب مطوّر: رفض */
+  await assertFails(managedAccountBatch(scoped, {
+    uid: 'p0-asst-dev', role: 'dev', profileId: 'p0-asst-dev'
+  }).commit());
+  await assertFails(managedAccountBatch(scoped, {
+    uid: 'p0-asst-developer', role: 'developer', profileId: 'p0-asst-developer'
+  }).commit());
 });
 
 emuTest('graduates reads follow the class scope for the assistant and the servant, and historical records stay outside it', async () => {
@@ -1159,4 +1254,219 @@ emuTest('a published rank is readable by its own student and writable by the pub
   /* خادم له صلاحية حضور ومقيّد بفصل واحد: لا ينشر ترتيبًا */
   const recorder = testEnv.authenticatedContext('attendance-recorder').firestore();
   await assertFails(setDoc(doc(recorder, 'students/s9/publishedRanks/2027-03'), { studentId: 's9', termId: '2027-03' }));
+});
+
+/* ═══════════════════════════════════════════════════════════════════════
+   P1 #4 — نموذج الصلاحيات النهائي (إنشاء الحسابات، تغيير الأدوار، الاعتماد،
+   الأرشفة، وحماية حساب المطوّر). اختبارات مستهدفة لكل بند من البنود الثلاثة عشر.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+emuTest('P1#4-1: the developer creates the father priest account successfully', async () => {
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-dev-priest', role: 'priest', profileId: 'p1-dev-priest'
+  }).commit());
+});
+
+emuTest('P1#4-2: the developer creates a service manager account successfully', async () => {
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-dev-manager', role: 'service_manager', profileId: 'p1-dev-manager'
+  }).commit());
+});
+
+emuTest('P1#4-3: the developer and the father priest create accounts per the approved model', async () => {
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-dev-assistant', role: 'assistant_service_manager', profileId: 'p1-dev-assistant'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-dev-servant', role: 'servant', profileId: 'p1-dev-servant'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-dev-student', role: 'student', profileId: 'p1-dev-student'
+  }).commit());
+
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-pr-priest', role: 'priest', profileId: 'p1-pr-priest'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-pr-manager', role: 'service_manager', profileId: 'p1-pr-manager'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-pr-assistant', role: 'assistant_service_manager', profileId: 'p1-pr-assistant'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-pr-servant', role: 'servant', profileId: 'p1-pr-servant'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-pr-student', role: 'student', profileId: 'p1-pr-student'
+  }).commit());
+});
+
+emuTest('P1#4-4: the service manager files an assistant request that the father priest alone approves', async () => {
+  const managerDb = testEnv.authenticatedContext('service-manager').firestore();
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+
+  /* أمين الخدمة لا ينشئ حساب أمين مساعد مباشرةً (دور قيادي)، بل يرفع طلبًا */
+  await assertFails(managedAccountBatch(managerDb, {
+    uid: 'p1-mgr-forged-assistant', role: 'assistant_service_manager', profileId: 'p1-mgr-forged-assistant'
+  }).commit());
+  await assertSucceeds(setDoc(doc(managerDb, 'authorizationRequests/p1-req-assistant'), {
+    requestedByUid: 'service-manager', targetUid: 'teacher',
+    category: 'administrative', status: 'pending'
+  }));
+  /* الطلب لا يصبح معتمدًا بأمين الخدمة نفسه */
+  await assertFails(updateDoc(doc(managerDb, 'authorizationRequests/p1-req-assistant'), { status: 'approved' }));
+  /* الأب الكاهن وحده يعتمده */
+  await assertSucceeds(updateDoc(doc(priestDb, 'authorizationRequests/p1-req-assistant'), { status: 'approved' }));
+});
+
+emuTest('P1#4-5: the assistant service manager creates a servant and a student', async () => {
+  const assistantDb = testEnv.authenticatedContext('assistant-mgr').firestore();
+  await assertSucceeds(managedAccountBatch(assistantDb, {
+    uid: 'p1-asst-servant', role: 'servant', profileId: 'p1-asst-servant'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(assistantDb, {
+    uid: 'p1-asst-student', role: 'student', profileId: 'p1-asst-student'
+  }).commit());
+});
+
+emuTest('P1#4-6: the servant and the student cannot create any account', async () => {
+  const servantDb = testEnv.authenticatedContext('servant-readonly').firestore();
+  const studentDb = testEnv.authenticatedContext('student-own').firestore();
+  await assertFails(managedAccountBatch(servantDb, {
+    uid: 'p1-srv-made-student', role: 'student', profileId: 'p1-srv-made-student'
+  }).commit());
+  await assertFails(managedAccountBatch(servantDb, {
+    uid: 'p1-srv-made-servant', role: 'servant', profileId: 'p1-srv-made-servant'
+  }).commit());
+  await assertFails(managedAccountBatch(studentDb, {
+    uid: 'p1-stu-made-student', role: 'student', profileId: 'p1-stu-made-student'
+  }).commit());
+});
+
+emuTest('P1#4-7: the developer and the father priest change the base role of an ordinary account', async () => {
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-role-shift-p', role: 'servant', profileId: 'p1-role-shift-p'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-role-shift-d', role: 'servant', profileId: 'p1-role-shift-d'
+  }).commit());
+
+  await assertSucceeds(updateDoc(doc(priestDb, 'users/p1-role-shift-p'), { role: 'student' }));
+  await assertSucceeds(updateDoc(doc(devDb, 'users/p1-role-shift-d'), { role: 'student' }));
+});
+
+emuTest('P1#4-8: the service manager and the assistant cannot change base roles', async () => {
+  const managerDb = testEnv.authenticatedContext('service-manager').firestore();
+  const assistantDb = testEnv.authenticatedContext('assistant-mgr').firestore();
+  await assertFails(updateDoc(doc(managerDb, 'users/teacher'), { role: 'student' }));
+  await assertFails(updateDoc(doc(assistantDb, 'users/teacher'), { role: 'student' }));
+});
+
+emuTest('P1#4-9: the developer and the father priest archive and restore other accounts', async () => {
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-arch-p', role: 'servant', profileId: 'p1-arch-p'
+  }).commit());
+  await assertSucceeds(managedAccountBatch(devDb, {
+    uid: 'p1-arch-d', role: 'servant', profileId: 'p1-arch-d'
+  }).commit());
+
+  /* الأب الكاهن: أرشفة ثم استعادة */
+  await assertSucceeds(updateDoc(doc(priestDb, 'users/p1-arch-p'), { active: false, accountStatus: 'archived' }));
+  await assertSucceeds(updateDoc(doc(priestDb, 'servants/p1-arch-p'), { archived: true, active: false, accountStatus: 'archived' }));
+  await assertSucceeds(updateDoc(doc(priestDb, 'users/p1-arch-p'), { active: true, accountStatus: 'active' }));
+  await assertSucceeds(updateDoc(doc(priestDb, 'servants/p1-arch-p'), { archived: false, active: true, accountStatus: 'active' }));
+
+  /* المطوّر: أرشفة ثم استعادة */
+  await assertSucceeds(updateDoc(doc(devDb, 'users/p1-arch-d'), { active: false, accountStatus: 'archived' }));
+  await assertSucceeds(updateDoc(doc(devDb, 'servants/p1-arch-d'), { archived: true, active: false, accountStatus: 'archived' }));
+  await assertSucceeds(updateDoc(doc(devDb, 'users/p1-arch-d'), { active: true, accountStatus: 'active' }));
+  await assertSucceeds(updateDoc(doc(devDb, 'servants/p1-arch-d'), { archived: false, active: true, accountStatus: 'active' }));
+});
+
+emuTest('P1#4-10: the remaining roles cannot archive or restore', async () => {
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+  const managerDb = testEnv.authenticatedContext('service-manager').firestore();
+  const assistantDb = testEnv.authenticatedContext('assistant-mgr').firestore();
+  const servantDb = testEnv.authenticatedContext('servant-readonly').firestore();
+
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-arch-guard', role: 'servant', profileId: 'p1-arch-guard'
+  }).commit());
+
+  await assertFails(updateDoc(doc(managerDb, 'users/p1-arch-guard'), { active: false, accountStatus: 'archived' }));
+  await assertFails(updateDoc(doc(managerDb, 'servants/p1-arch-guard'), { archived: true }));
+  await assertFails(updateDoc(doc(assistantDb, 'users/p1-arch-guard'), { active: false, accountStatus: 'archived' }));
+  await assertFails(updateDoc(doc(assistantDb, 'servants/p1-arch-guard'), { archived: true }));
+  await assertFails(updateDoc(doc(servantDb, 'users/p1-arch-guard'), { active: false, accountStatus: 'archived' }));
+  await assertFails(updateDoc(doc(servantDb, 'servants/p1-arch-guard'), { archived: true }));
+});
+
+emuTest('P1#4-11: no role may delete, disable, archive or re-role the primary developer account', async () => {
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+  const otherDevDb = testEnv.authenticatedContext('developer-lower').firestore();
+
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'authorizations/developer'), {
+      uid: 'developer', permissions: {}, version: 1
+    });
+  });
+
+  /* لا تغيير دور ولا ترقية ولا تعطيل ولا أرشفة */
+  await assertFails(updateDoc(doc(priestDb, 'users/developer'), { role: 'servant' }));
+  await assertFails(updateDoc(doc(priestDb, 'users/developer'), { role: 'student' }));
+  await assertFails(updateDoc(doc(priestDb, 'users/developer'), { active: false, accountStatus: 'archived' }));
+  await assertFails(updateDoc(doc(priestDb, 'users/developer'), { accountStatus: 'suspended', active: false }));
+  /* لا محو لصلاحياته الأساسية */
+  await assertFails(updateDoc(doc(priestDb, 'users/developer'), { permissions: {} }));
+  await assertFails(updateDoc(doc(priestDb, 'authorizations/developer'), { permissions: { students: { windows: [] } } }));
+  /* لا حذف */
+  await assertFails(deleteDoc(doc(priestDb, 'users/developer')));
+  /* ولا مطوّر آخر يعبث بالأساسي */
+  await assertFails(updateDoc(doc(otherDevDb, 'users/developer'), { role: 'servant' }));
+});
+
+emuTest('P1#4-12: no additional developer account may be created or promoted', async () => {
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+
+  await assertFails(managedAccountBatch(priestDb, {
+    uid: 'p1-forged-dev-p', role: 'dev', profileId: 'p1-forged-dev-p'
+  }).commit());
+  await assertFails(managedAccountBatch(devDb, {
+    uid: 'p1-forged-dev-d', role: 'dev', profileId: 'p1-forged-dev-d'
+  }).commit());
+  await assertFails(managedAccountBatch(devDb, {
+    uid: 'p1-forged-dev-d2', role: 'developer', profileId: 'p1-forged-dev-d2'
+  }).commit());
+
+  /* ترقية حساب عادي إلى مطوّر ممنوعة */
+  await assertSucceeds(managedAccountBatch(priestDb, {
+    uid: 'p1-promote-dev', role: 'servant', profileId: 'p1-promote-dev'
+  }).commit());
+  await assertFails(updateDoc(doc(priestDb, 'users/p1-promote-dev'), { role: 'dev' }));
+  await assertFails(updateDoc(doc(priestDb, 'users/p1-promote-dev'), { role: 'developer' }));
+});
+
+emuTest('P1#4-13: the developer cannot approve the assistant creation request in place of the father priest', async () => {
+  const managerDb = testEnv.authenticatedContext('service-manager').firestore();
+  const devDb = testEnv.authenticatedContext('developer').firestore();
+  const priestDb = testEnv.authenticatedContext('priest').firestore();
+
+  await assertSucceeds(setDoc(doc(managerDb, 'authorizationRequests/p1-req-dev-approve'), {
+    requestedByUid: 'service-manager', targetUid: 'teacher',
+    category: 'administrative', status: 'pending'
+  }));
+  await assertFails(updateDoc(doc(devDb, 'authorizationRequests/p1-req-dev-approve'), { status: 'approved' }));
+  await assertSucceeds(updateDoc(doc(priestDb, 'authorizationRequests/p1-req-dev-approve'), { status: 'approved' }));
 });

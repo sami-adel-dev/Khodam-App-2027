@@ -180,6 +180,18 @@ service cloud.firestore {
       return hasOperatorRoleV2(['priest', 'dev', 'developer']);
     }
 
+    /* حساب المطوّر الأساسي: علامته الحقيقية دوره على users/{uid} (وهو ما يقرأه
+       isDeveloperV2)، ويُدعَّم بمستند DEV/dev. لا تُبنى الحماية على مستند DEV وحده،
+       ولا يمسّ هذا الحسابَ أرشفةٌ ولا تعطيلٌ ولا تغييرُ دورٍ ولا محوُ صلاحيات. */
+    function isDeveloperAccountUidV2(uid) {
+      let uPath = /databases/$(database)/documents/users/$(uid);
+      let devLower = /databases/$(database)/documents/dev/$(uid);
+      let devUpper = /databases/$(database)/documents/DEV/$(uid);
+      return (exists(uPath) && get(uPath).data.get('role', '') in ['dev', 'developer'])
+        || exists(devLower)
+        || exists(devUpper);
+    }
+
     function isGlobalOperatorV2() {
       return hasOperatorRoleV2(['priest', 'dev', 'developer', 'admin']);
     }
@@ -226,6 +238,23 @@ service cloud.firestore {
 
     function isOperatorOrManagerV2() {
       return hasOperatorRoleV2(['priest', 'dev', 'developer', 'admin', 'service_manager']);
+    }
+
+    /* إنشاء الحسابات الأكاديمية والخدمية (خادم/دارس/خريج): نفس مشغّلي الحسابات
+       عدا «أدمن المنصة». الأدمن دور تشغيلي/تقني في تسلسل الإعدادات، وليس في
+       تسلسل إنشاء الحسابات، فلا يُمنح إنشاء أي حساب. هذا يفصل صلاحية الإنشاء عن
+       القراءة والإدارة التشغيلية التي تبقى على isOperatorOrManagerV2 دون مساس. */
+    function isAccountProvisionerV2() {
+      return hasOperatorRoleV2(['priest', 'dev', 'developer', 'service_manager']);
+    }
+
+    /* مشغّل الكتابة على السجلات الأكاديمية (حضور، تقييمات، امتحانات، نوتة،
+       منهج، محاضرات). نفس مشغّلي الحسابات عدا «أدمن المنصة»: هذا دور تقني،
+       وطبقة الواجهة (helpers.js: canEditGrades / canEditAttendance) لا تمنحه
+       كتابة أكاديمية إطلاقًا، ولا اختبار يفرضها. الأب الكاهن والمطوّر (تحكم
+       تشغيلي كامل بلا اعتماد أكاديمي) وأمين الخدمة يبقون كما هم. */
+    function isAcademicOperatorV2() {
+      return hasOperatorRoleV2(['priest', 'dev', 'developer', 'service_manager']);
     }
 
     // هل يرى هذا المستخدم ملف الدارس؟ نفس شرط قراءة students، ويُستخدم لنطاق أمين خدمة إعداد خدام المساعد
@@ -353,7 +382,7 @@ service cloud.firestore {
     }
 
     function hasGrantAnyV2(resourceName, actionNames, data) {
-      return isOperatorOrManagerV2()
+      return isAcademicOperatorV2()
         || (activeUserV2() && hasProjectionGrantAnyV2(resourceName, actionNames, data));
     }
 
@@ -362,7 +391,7 @@ service cloud.firestore {
     }
 
     function hasUpdateGrantAnyV2(resourceName, actionNames, prevData, nextData) {
-      return isOperatorOrManagerV2()
+      return isAcademicOperatorV2()
         || (activeUserV2()
           && hasProjectionGrantAnyV2(resourceName, actionNames, prevData)
           && hasProjectionGrantAnyV2(resourceName, actionNames, nextData));
@@ -546,20 +575,31 @@ service cloud.firestore {
         && !(roles is string && roles in ['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin']);
     }
 
+    /* تغيير الدور الأساسي للحساب. المطوّر والأب الكاهن وحدهما يغيّران الدور.
+       الأدوار القيادية (أب كاهن/أمين خدمة/أمين مساعد) لا تُمنح إلا بسجل قيادي
+       مطابق. وحساب المطوّر محصّن: لا يُغيَّر دوره، ولا يُرقّى حساب عادي إلى
+       مطوّر — فلا يُنشأ مطوّر ثانٍ ولا يُستبدل الأساسي. */
     function canChangeBaseRoleV2(uid, currentRole, nextRole) {
       return currentRole == nextRole
-        || ((isPriestV2() || isDeveloperV2())
+        || (!(currentRole in ['dev', 'developer'])
+          && !(nextRole in ['dev', 'developer'])
+          && (isPriestV2() || isDeveloperV2())
           && nextRole in ['priest', 'service_manager', 'assistant_service_manager', 'servant', 'student', 'graduate']
           && (nextRole in ['priest', 'service_manager', 'assistant_service_manager']
             ? hasMatchingLeadershipRecordAfterV2(uid, nextRole)
             : true));
     }
 
+    /* الأدوار القيادية: المطوّر والأب الكاهن فقط (المطوّر ينشئ كل الأنواع).
+       الأدوار العادية (خادم/دارس/خريج): مشغّلو الحسابات (بلا أدمن المنصة، قرار P1
+       الذي يفصل الإنشاء عن القراءة/الإدارة التشغيلية)، أو حامل تفويض الإضافة.
+       لا ينشئ الخادمُ ولا الدارسُ حسابًا. */
     function canCreateAccountV2(role, data) {
       return role in ['priest', 'service_manager', 'assistant_service_manager']
-        ? isPriestOrDevV2()
+        ? (isPriestV2() || isDeveloperV2())
         : (role in ['servant', 'student', 'graduate'] && (
-          isOperatorOrManagerV2()
+          isAccountProvisionerV2()
+          || isAssistantV2()
           || (activeUserV2() && (
             (role in ['student', 'graduate'] && hasProjectionGrantAnyV2('students', ['create'], data))
             || (role == 'servant' && hasProjectionGrantAnyV2('servants', ['create'], data))
@@ -569,9 +609,10 @@ service cloud.firestore {
 
     function canCreateProjectionV2(targetRole, data) {
       return targetRole in ['priest', 'service_manager', 'assistant_service_manager']
-        ? isPriestOrDevV2()
+        ? (isPriestV2() || isDeveloperV2())
         : (targetRole in ['servant', 'student', 'graduate'] && (
-          isOperatorOrManagerV2()
+          isAccountProvisionerV2()
+          || isAssistantV2()
           || (activeUserV2() && data.get('permissions', {}) == {} && (
             (targetRole in ['student', 'graduate'] && hasProjectionGrantAnyV2('students', ['create'], data))
             || (targetRole == 'servant' && hasProjectionGrantAnyV2('servants', ['create'], data))
@@ -579,15 +620,19 @@ service cloud.firestore {
         ));
     }
 
+    /* إنشاء دارس/خريج نطاقي: لا يُمنح الأمين المساعد سماحًا عامًّا يتجاوز فحص الفصل
+       (كان ذلك يسمح بإنشاء دارس خارج نطاقه). يُعتمد تفويض students.create المقيّد
+       بالفصل وحده، وهو ما تفحصه classScopeMatchesV2 من نافذة التفويض. */
     function canCreateStudentV2(data) {
-      return isOperatorOrManagerV2()
+      return isAccountProvisionerV2()
         || (activeUserV2() && hasProjectionGrantAnyV2('students', ['create'], data));
     }
 
     function canCreateServantV2(data) {
       return data.get('accountType', 'servant') in ['leadership', 'priest', 'service_manager', 'assistant_service_manager']
-        ? isPriestOrDevV2()
-        : (isOperatorOrManagerV2()
+        ? (isPriestV2() || isDeveloperV2())
+        : (isAccountProvisionerV2()
+          || isAssistantV2()
           || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['create'], data)));
     }
 
@@ -617,6 +662,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['name', 'email', 'phone', 'updatedAt']))
         || (isPriestOrDevV2()
+          && !(resource.data.role in ['dev', 'developer'])
           && canChangeBaseRoleV2(uid, resource.data.role, request.resource.data.role)
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['name', 'email', 'phone', 'active', 'accountStatus', 'role', 'permissions',
@@ -712,13 +758,19 @@ service cloud.firestore {
     }
 
     // ─── graduates (خريجو إعداد الخدام) ──────────────────────────
+    /* قراءة الخريجين كانت تمرّ بشرط الكتاب وحده، وهو يتجاهل نطاق الفصل: الأمين
+       المساعد المقيّد بفصل كان يقرأ خريجًا خارج فصله، وخريجًا بلا فصل. صار للقراءة
+       الشرطان معًا: نطاق الفصل (hasProjectionGrantAnyV2 يفحص حقل المستند نفسه
+       classGroup فيُثبت لاستعلام القائمة) وشرط الكتاب. وكلاهما تضييق لا توسيع. */
     match /graduates/{graduateId} {
       allow read: if isGlobalOperatorV2() || isServiceManagerV2()
         || ownStudentDocumentV2(graduateId, resource.data)
-        || (activeUserV2() && hasProjectionGrantWithBookV2('students', ['view'], resource.data));
+        || (activeUserV2()
+          && hasProjectionGrantAnyV2('students', ['view'], resource.data)
+          && hasProjectionGrantWithBookV2('students', ['view'], resource.data));
       allow create: if canWriteUnderRuntimeModeV2()
         && (canCreateStudentV2(request.resource.data)
-        || (isGlobalOperatorV2() || isActivePriestWriterV2() || isServiceManagerV2()
+        || (isPriestOrDevV2() || isActivePriestWriterV2() || isServiceManagerV2()
           || (activeUserV2() && hasProjectionGrantAnyV2('students', ['edit'], request.resource.data))));
       allow update: if canWriteUnderRuntimeModeV2()
         && (isArchiveOrRestoreMutationV2(request.resource.data, resource.data)
@@ -769,7 +821,7 @@ service cloud.firestore {
       allow update: if (resource.data.get('reviewStatus', 'draft') != 'approved'
           && request.resource.data.get('studentId', '') == resource.data.get('studentId', '')
           && request.resource.data.get('reviewStatus', 'draft') in [resource.data.get('reviewStatus', 'draft'), 'approved']
-          && (isOperatorOrManagerV2()
+          && (isAcademicOperatorV2()
             ? (request.resource.data.reviewStatus != 'approved' || canApproveFinalV2(request.resource.data))
             : (activeUserV2()
               && (request.resource.data.reviewStatus != 'approved' || hasDelegationRecordV2(request.resource.data))
@@ -813,7 +865,7 @@ service cloud.firestore {
 
     // ─── servants_attendance (حضور الخدام) ─────────────────────
     match /servants_attendance/{recordId} {
-      allow read: if isFatherPriestV2() || isServiceManagerV2() || hasGrantV2('servants', 'view', resource.data);
+      allow read: if isGlobalOperatorV2() || isFatherPriestV2() || isServiceManagerV2() || hasGrantV2('servants', 'view', resource.data);
       allow create: if canWriteUnderRuntimeModeV2()
         && hasGrantAnyV2('attendance', ['create', 'edit'], request.resource.data);
       allow update: if canWriteUnderRuntimeModeV2()
@@ -909,6 +961,7 @@ service cloud.firestore {
     // ─── spiritualDailyRecords ─────────────────────────────────
     match /spiritualDailyRecords/{recordId} {
       allow read: if ownStudentRecordV2(resource.data)
+        || isGlobalOperatorV2()
         || hasGrantV2('spiritualNotes', 'view', resource.data);
       allow create: if (ownStudentRecordV2(request.resource.data)
           && request.resource.data.reviewStatus == 'draft'
@@ -925,6 +978,7 @@ service cloud.firestore {
     // ─── spiritualMonthlyNotes ─────────────────────────────────
     match /spiritualMonthlyNotes/{recordId} {
       allow read: if ownStudentRecordV2(resource.data)
+        || isGlobalOperatorV2()
         || hasGrantV2('spiritualNotes', 'view', resource.data);
       allow create: if hasGrantV2('spiritualNotes', 'create', request.resource.data);
       allow update: if resource.data.reviewStatus != 'approved'
@@ -989,8 +1043,15 @@ service cloud.firestore {
           || isServiceManagerV2()
           || resource.data.uid == request.auth.uid
           || hasProjectionGrantAnyV2('servants', ['manageUsers', 'view'], resource.data));
-      allow create, update: if (isPriestV2() || isDeveloperV2())
-        || ((isServiceManagerV2() || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['managePermissions'], request.resource.data)))
+      /* الكتابة على التكليفات: الأب الكاهن وحده بلا قيد (القرار الكنسي له).
+         المطوّر وأمين الخدمة والمفوّض بـmanagePermissions يكتبون التكليفات
+         التشغيلية، ولا يمنحون التكليفات المميّزة (priest/service_manager/
+         assistant_service_manager/dev/developer/admin) — منعًا لتصعيد الصلاحية
+         عبر تكليف. كان المطوّر خارج هذا القيد فيكتب أي dutyKey. */
+      allow create, update: if isPriestV2()
+        || ((isDeveloperV2()
+          || isServiceManagerV2()
+          || (activeUserV2() && hasProjectionGrantAnyV2('servants', ['managePermissions'], request.resource.data)))
           && !(request.resource.data.get('dutyKey', '') in ['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin'])
           && !(request.resource.data.get('role', '') in ['priest', 'service_manager', 'assistant_service_manager', 'dev', 'developer', 'admin']));
       allow delete: if false;
@@ -1003,7 +1064,7 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/users/$(uid)).data.get('role', ''),
           request.resource.data
         );
-      allow update: if isPriestOrDevV2()
+      allow update: if (isPriestOrDevV2() && !isDeveloperAccountUidV2(uid))
         || (exists(/databases/$(database)/documents/users/$(uid))
           && (
             (isServiceManagerV2()
@@ -1023,7 +1084,9 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && request.resource.data.targetUid is string
         && request.resource.data.category in ['administrative', 'specialized'];
-      allow update: if (isPriestV2() || isDeveloperV2())
+      /* اعتماد طلب الترقية (أمين مساعد) مسؤولية الأب الكاهن وحده: المطوّر يبقى
+         مشغّلًا تقنيًا لا معتمِدًا. ومنع اعتماد الطالب لطلبه يبقى قائمًا. */
+      allow update: if isPriestV2()
         && resource.data.requestedByUid != request.auth.uid
         && resource.data.status == 'pending'
         && request.resource.data.status in ['approved', 'rejected']

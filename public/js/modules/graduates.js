@@ -271,6 +271,11 @@ const Graduates = (() => {
     return false;
   }
 
+  /* تسجيل خريج جديد ليس من صلاحيات أدمن المنصة (قرار P1)؛ تعديل الخريج التشغيلي يبقى بيده. */
+  function canRegisterGraduates(user) {
+    return roleOf(user) !== 'admin' && canManageGraduates(user);
+  }
+
   function bookCheckboxes(selected = []) {
     return BOOKS.map((book, index) => `
       <label class="flex gap-1" style="align-items:center;margin:4px 0">
@@ -282,6 +287,7 @@ const Graduates = (() => {
 
   function openForm() {
     if (typeof showModal !== 'function') return;
+    if (!canRegisterGraduates(State.currentUser)) { if (typeof showToast === 'function') showToast('غير مصرح لك بتسجيل الخريجين', 'error'); return; }
     const batches = typeof Helpers !== 'undefined' && typeof Helpers.getBatchYears === 'function' ? Helpers.getBatchYears() : [];
     const datalist = batches.length ? `<datalist id="grdBatches">${batches.map(year => `<option value="${Helpers.escapeHtml(year)}"></option>`).join('')}</datalist>` : '';
     showModal(`
@@ -341,7 +347,7 @@ const Graduates = (() => {
 
   function saveFromForm() {
     const actor = State.currentUser;
-    if (!canManageGraduates(actor)) { if (typeof showToast === 'function') showToast('غير مصرح لك بتسجيل الخريجين', 'error'); return; }
+    if (!canRegisterGraduates(actor)) { if (typeof showToast === 'function') showToast('غير مصرح لك بتسجيل الخريجين', 'error'); return; }
     const record = buildRecord(readForm(), actor);
     const check = validateRecord(record, {});
     if (check.errors.length) { if (typeof showToast === 'function') showToast(check.errors[0], 'error'); return; }

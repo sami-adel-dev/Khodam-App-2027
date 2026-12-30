@@ -6,7 +6,7 @@ function courseworkCaps() {
 }
 
 async function openAddStudentModal() {
-  if (!Helpers.canCreateStudents(State.currentUser?.data) && !['dev', 'developer', 'admin', 'priest', 'service_manager', 'assistant_service_manager'].includes(State.currentUser?.role)) {
+  if (!Helpers.canCreateStudents(State.currentUser?.data) && !['dev', 'developer', 'priest', 'service_manager', 'assistant_service_manager'].includes(State.currentUser?.role)) {
     return showToast('ليس لديك صلاحية إضافة دارس', 'error');
   }
   showLoading('جارٍ توليد الكود...');
@@ -315,7 +315,7 @@ function updateStudyBookOptions(mode = 'add') {
 function copyToClipboard(text) { navigator.clipboard.writeText(text).then(() => showToast('📋 تم النسخ')); }
 
 async function saveNewStudent() {
-  if (!Helpers.canCreateStudents(State.currentUser?.data) && !['dev', 'developer', 'admin', 'priest', 'service_manager', 'assistant_service_manager'].includes(State.currentUser?.role)) {
+  if (!Helpers.canCreateStudents(State.currentUser?.data) && !['dev', 'developer', 'priest', 'service_manager', 'assistant_service_manager'].includes(State.currentUser?.role)) {
     showToast('ليس لديك صلاحية إضافة دارس', 'error');
     return;
   }

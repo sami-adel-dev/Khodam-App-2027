@@ -9,10 +9,13 @@
    الدفعة: دارس السنة الأولى قد يدرس الكتاب الثاني، والعكس.
    الملف نقي: لا يلمس Firestore، فيُختبر وحده. */
 const ScopeQuery = {
-  /* المورد كما تسميه القاعدة، والحقل الذي يحمل الكتاب على مستنداته */
+  /* المورد كما تسميه القاعدة، والحقل الذي يحمل الكتاب على مستنداته.
+     classField: الحقل الذي تفحصه القاعدة كنطاق فصل — لا يُوضع إلا لمورد تشترط
+     قاعدته الفصل في القراءة. الخريجون كذلك (قراءتهم تشترط الفصل والكتاب معًا)،
+     أما ملف الدارس فقراءته تشترط الكتاب وحده، فلا قيد فصل في استعلامه. */
   SPECS: {
     students: { resource: 'students', bookField: 'currentBook' },
-    graduates: { resource: 'students', bookField: 'currentBook' },
+    graduates: { resource: 'students', bookField: 'currentBook', classField: 'classGroup' },
     attendance: { resource: 'attendance', bookField: 'book' },
     evaluations: { resource: 'grades', bookField: 'book', subjectField: 'subject' },
     exams: { resource: 'grades', bookField: 'book', subjectField: 'subject' },
@@ -117,6 +120,10 @@ const ScopeQuery = {
       }
       const books = window.books || [];
       if (books.length) constraints.push({ field: spec.bookField, values: books });
+      /* نطاق الفصل: مورد تشترط قاعدته الفصل في القراءة (الخريجون) يُثبت الفصل
+         بشرط على حقل المستند نفسه، وإلا رُفض الاستعلام كله ولو كان الكتاب مطابقًا. */
+      const classGroups = window.classGroups || [];
+      if (spec.classField && classGroups.length) constraints.push({ field: spec.classField, values: classGroups });
       add(constraints);
     });
     return plans.slice(0, this.MAX_QUERIES);

@@ -320,7 +320,7 @@ const UI = (() => {
     const labelOf = (value, key) => (typeof ArCount !== 'undefined' ? ArCount.label(value, key) : String(value));
     const actions = [];
     if (tab === 'directory') {
-      const canCreate = typeof Helpers !== 'undefined' && (Helpers.canManageServants(actorData) || ['dev', 'developer', 'admin', 'priest', 'service_manager'].includes(actorRole));
+      const canCreate = typeof Helpers !== 'undefined' && (Helpers.canManageServants(actorData) || ['dev', 'developer', 'priest', 'service_manager'].includes(actorRole));
       const activeAssignments = staff.reduce((sum, servant) => sum + (typeof Helpers !== 'undefined' ? Helpers.getActiveRoleAssignments(servant).length : 0), 0);
       if (canCreate) actions.push(button({ label: 'إضافة خادم', icon: '＋', variant: 'primary', size: 'lg', onClick: 'openAddServantModal()' }));
       if (isPriestActor) actions.push(button({ label: 'المؤرشفون', icon: '🗂️', variant: 'ghost', onClick: 'openArchivedServantsModal()' }));
@@ -507,7 +507,7 @@ const UI = (() => {
     const actor = user || (typeof State !== 'undefined' ? State.currentUser : null);
     const actorData = actor?.data;
     const actorRole = actor?.role;
-    const isAdminActor = ['dev', 'developer', 'admin', 'priest', 'service_manager'].includes(actorRole);
+    const isAdminActor = ['dev', 'developer', 'priest', 'service_manager'].includes(actorRole);
     const canCreate = typeof Helpers !== 'undefined' && (Helpers.canCreateStudents(actorData) || isAdminActor);
 
     const active = (students || []).filter(s => s && s.archived !== true && s.status !== 'خريج');

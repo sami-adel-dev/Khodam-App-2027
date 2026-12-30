@@ -1008,7 +1008,9 @@ const Helpers = {
     return col === 'dev';
   },
   hasMatrixPermission(s, resource, action) { return s?.permissions?.[resource]?.[action] === true; },
-  canArchiveOrRestore(s) { return this.isFatherPriest(s); },
+  /* الأرشفة والاستعادة: الأب الكاهن والمطوّر وحدهما — مطابقةً لقواعد students/graduates/servants.
+     غيرهما لا يُعرض له الإجراء ولا تسمح به القواعد. */
+  canArchiveOrRestore(s) { return this.isFatherPriest(s) || this.isDeveloper(s); },
   canEditAttendance(s) {
     return this.isSuperAdmin(s) || this.isMainControl(s) || this.isAdminControl(s) || this.isClassSupervisor(s)
       || this.isAttendanceSupervisor(s) || this.hasMatrixPermission(s, 'attendance', 'edit') || this.hasMatrixPermission(s, 'attendance', 'create');

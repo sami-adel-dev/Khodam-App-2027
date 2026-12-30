@@ -357,7 +357,7 @@ function renderAdminStudents(students) {
   const visible = filtered.filter(s => RankingEngine.matches(s, search));
   const actorData = State.currentUser?.data;
   const actorRole = State.currentUser?.role;
-  const canCreate = Helpers.canCreateStudents(actorData) || ['dev', 'developer', 'admin', 'priest', 'service_manager'].includes(actorRole);
+  const canCreate = Helpers.canCreateStudents(actorData) || ['dev', 'developer', 'priest', 'service_manager'].includes(actorRole);
   const canEdit = Helpers.canEditStudents(actorData) || ['dev', 'developer', 'admin', 'priest', 'service_manager'].includes(actorRole);
   const canArchive = Helpers.canArchiveOrRestore(actorData) || ['dev', 'developer'].includes(actorRole);
 
@@ -480,6 +480,7 @@ function renderGraduates(students) {
   const actorData = State.currentUser?.data;
   const actorRole = State.currentUser?.role;
   const canEdit = Helpers.canEditStudents(actorData) || ['dev', 'developer', 'admin', 'priest', 'service_manager'].includes(actorRole);
+  const canRegister = canEdit && actorRole !== 'admin';
   const canArchive = Helpers.canArchiveOrRestore(actorData) || ['dev', 'developer'].includes(actorRole);
   const countOf = (value, key, state) => (typeof ArCount !== 'undefined' ? ArCount.count(value, key, state) : String(value));
 
@@ -502,8 +503,8 @@ function renderGraduates(students) {
   const batchLabel = value => (value ? `دفعة التخرج ${Helpers.escapeHtml(value)}` : '—');
 
   const cardActions = [
-    canEdit ? UI.button({ label: 'إضافة خريج تاريخي', icon: '🎓', onClick: 'Graduates.openForm()', title: 'سجل تاريخي لخريج أنهى الدراسة قبل النظام — بلا حساب دخول' }) : '',
-    canEdit ? UI.button({ label: 'استيراد من Excel', icon: '📥', variant: 'ghost', onClick: 'Graduates.openImportDialog()', title: 'قالب مستقل للخريجين مع معاينة وفحص تكرار قبل الكتابة' }) : ''
+    canRegister ? UI.button({ label: 'إضافة خريج تاريخي', icon: '🎓', onClick: 'Graduates.openForm()', title: 'سجل تاريخي لخريج أنهى الدراسة قبل النظام — بلا حساب دخول' }) : '',
+    canRegister ? UI.button({ label: 'استيراد من Excel', icon: '📥', variant: 'ghost', onClick: 'Graduates.openImportDialog()', title: 'قالب مستقل للخريجين مع معاينة وفحص تكرار قبل الكتابة' }) : ''
   ].filter(Boolean).join(' ');
 
   const batchSelect = `<select class="filter-select" aria-label="دفعة الخريجين" onchange="State.setStudentFilter('graduateBatchFilter', this.value)">
@@ -682,7 +683,8 @@ function renderAdminServants(servants) {
   const haystacks = new Map(servants.map(servant => [servant, RankingEngine.staffSearchText(servant)]));
   const visibleCount = servants.filter(servant => staffMatchesFilters(servant, haystacks.get(servant), search, typeFilter, statusFilter)).length;
   const isPriestActor = Helpers.isFatherPriest(actorData) || ['dev', 'developer', 'priest'].includes(actorRole);
-  const canCreate = Helpers.canManageServants(actorData) || ['dev', 'developer', 'admin', 'priest', 'service_manager'].includes(actorRole);
+  /* إنشاء حساب خادم ليس من صلاحيات أدمن المنصة (قرار P1)؛ الإدارة والقراءة التشغيلية تبقى لديه. */
+  const canCreate = Helpers.canManageServants(actorData) || ['dev', 'developer', 'priest', 'service_manager'].includes(actorRole);
 
   /* أرقام الشاشة من السجلات نفسها: عدد الخدام، والتكليفات الحيّة، ومن بلا دور.
      «بلا دخول 30 يومًا» من سجلات الجلسات وحدها: بلا أي سجل دخول لا يُكتب صفر، بل «—». */
@@ -883,6 +885,7 @@ function renderAdminServantsRoles() {
   const haystacks = new Map(servants.map(servant => [servant, RankingEngine.staffSearchText(servant)]));
   const visibleCount = servants.filter(servant => staffMatchesFilters(servant, haystacks.get(servant), search, typeFilter)).length;
   const isPriestActor = Helpers.isFatherPriest(State.currentUser?.data) || ['dev', 'developer', 'priest'].includes(State.currentUser?.role);
+  const isFatherPriestActor = Helpers.isFatherPriest(State.currentUser?.data);
   const canManage = isPriestActor || Helpers.canManageRoleAssignments(State.currentUser?.data);
   const pendingProposals = (AppData.authorizationRequests || []).filter(r => r.status === 'pending');
   const activeAssignments = servants.flatMap(s => Helpers.getActiveRoleAssignments(s).map(a => ({ servant: s, assignment: a })));
@@ -954,7 +957,7 @@ function renderAdminServantsRoles() {
                 <td>${Helpers.escapeHtml(req.startDate || 'فوري')}</td>
                 <td>${Helpers.escapeHtml(req.endDate || 'مستمر')}</td>
                 <td>
-                  ${isPriestActor
+                  ${isFatherPriestActor
                     ? `<div class="table-actions">
                         ${UI.iconAction({ name: 'approve', label: 'اعتماد', tone: 'ok', onClick: `approveAssistantProposal('${req.id}')` })}
                         ${UI.iconAction({ name: 'reject', label: 'رفض', tone: 'danger', onClick: `rejectAssistantProposal('${req.id}')` })}

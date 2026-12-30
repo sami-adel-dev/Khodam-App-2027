@@ -82,3 +82,19 @@ test('الدفعة لا تدخل في نطاق القراءة: النطاق كت
   const constraints = plain(ScopeQuery.plans('students', windows))[0];
   assert.deepEqual(constraints, [{ field: 'currentBook', values: ['الكتاب الثاني'] }]);
 });
+
+test('الخريجون بلا كتاب: النطاق فصل وحده', () => {
+  const ScopeQuery = load();
+  const windows = windowsFor(ScopeQuery, 'students', { classGroups: ['السنة الأولى'] });
+  assert.deepEqual(plain(ScopeQuery.plans('graduates', windows)), [
+    [{ field: 'classGroup', values: ['السنة الأولى'] }]
+  ]);
+});
+
+test('الخريجون: فصل + كتاب يُثبتان معًا', () => {
+  const ScopeQuery = load();
+  const windows = windowsFor(ScopeQuery, 'students', { classGroups: ['السنة الأولى'], books: ['الكتاب الرابع'] });
+  assert.deepEqual(plain(ScopeQuery.plans('graduates', windows)), [
+    [{ field: 'currentBook', values: ['الكتاب الرابع'] }, { field: 'classGroup', values: ['السنة الأولى'] }]
+  ]);
+});

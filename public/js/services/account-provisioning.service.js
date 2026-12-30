@@ -4,7 +4,9 @@ const AccountProvisioning = {
   _canActorCreate(targetRole, actorRole, actorData) {
     const isPriestOrDev = ['dev', 'developer', 'priest'].includes(actorRole)
       || (typeof Helpers !== 'undefined' && Helpers.isFatherPriest(actorData));
-    const isServiceMgr = ['admin', 'service_manager'].includes(actorRole)
+    /* أدمن المنصة ليس ضمن تسلسل إنشاء الحسابات (قرار P1)؛ صلاحياته التشغيلية
+       والقرائية تبقى كما هي، ولا يُمنح إنشاء خادم أو دارس أو خريج. */
+    const isServiceMgr = actorRole === 'service_manager'
       || (typeof Helpers !== 'undefined' && Helpers.isServiceManager(actorData));
     const isAssistant = actorRole === 'assistant_service_manager'
       || (typeof Helpers !== 'undefined' && Helpers.isAssistant(actorData));

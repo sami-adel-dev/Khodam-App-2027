@@ -3,6 +3,11 @@ function canManageServantAccounts() {
     || Helpers.canManageServants(State.currentUser?.data);
 }
 
+/* إنشاء حساب خادم ليس من صلاحيات أدمن المنصة (قرار P1)؛ الإدارة التشغيلية تبقى كما هي. */
+function canCreateServantAccount() {
+  return State.currentUser?.role !== 'admin' && canManageServantAccounts();
+}
+
 function findStaffRecord(idOrUid) {
   const dir = typeof AppData.getStaffDirectory === 'function' ? AppData.getStaffDirectory() : AppData.servants;
   return dir.find(s => String(s.id) === String(idOrUid) || String(s.uid || '') === String(idOrUid)) || null;
@@ -141,7 +146,7 @@ function handleAccountTypeMatrixSync(accountType, mode = 'add') {
 }
 
 async function openAddServantModal() {
-  if (!canManageServantAccounts()) return showToast('ليس لديك صلاحية إدارة المستخدمين', 'error');
+  if (!canCreateServantAccount()) return showToast('ليس لديك صلاحية إدارة المستخدمين', 'error');
   showLoading('جارٍ توليد الكود...');
   try {
     const code = await DB.generateServantCode();
@@ -300,7 +305,7 @@ function toggleClassBtn(el) {
 }
 
 async function saveNewServant() {
-  if (!canManageServantAccounts()) return showToast('ليس لديك صلاحية إدارة المستخدمين', 'error');
+  if (!canCreateServantAccount()) return showToast('ليس لديك صلاحية إدارة المستخدمين', 'error');
   if (typeof RateLimiter !== 'undefined' && !RateLimiter.checkAction('saveNewServant', 2000).allowed) {
     return showToast('⏳ انتظر لحظة قبل إعادة الإرسال', 'warning');
   }
@@ -1292,7 +1297,7 @@ async function endServantRoleAssignment(servantId, assignmentId) {
 }
 
 async function approveAssistantProposal(requestId) {
-  if (!Helpers.isFatherPriest(State.currentUser?.data) && !['dev', 'developer'].includes(State.currentUser?.role)) {
+  if (!Helpers.isFatherPriest(State.currentUser?.data)) {
     return showToast('اعتماد أمين مساعد خدمة إعداد خدام متاح للأب الكاهن فقط', 'error');
   }
   const req = (AppData.authorizationRequests || []).find(r => r.id === requestId);
@@ -1403,7 +1408,7 @@ async function approveAssistantProposal(requestId) {
 }
 
 async function rejectAssistantProposal(requestId) {
-  if (!Helpers.isFatherPriest(State.currentUser?.data) && !['dev', 'developer'].includes(State.currentUser?.role)) {
+  if (!Helpers.isFatherPriest(State.currentUser?.data)) {
     return showToast('رفض الطلب متاح للأب الكاهن فقط', 'error');
   }
   const req = (AppData.authorizationRequests || []).find(r => r.id === requestId);
