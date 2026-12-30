@@ -88,7 +88,7 @@ function renderHome() {
         <article class="news-card"><h3>الامتحانات والنتائج</h3><p>مواعيد الامتحانات والنتائج المعتمدة تُعلن من داخل النظام بعد اعتمادها.</p></article>
         <article class="news-card"><h3>الأنشطة الروحية</h3><p>مواعيد الأيام الروحية والرحلات تُنشر بعد اعتمادها.</p></article>
       </div>
-      <p class="public-contact">للاستفسار: أمين خدمة إعداد الخدام في الكنيسة.</p>
+      <p class="public-contact">للاستفسار: أمين خدمة إعداد خدام في الكنيسة.</p>
     </section>
   `;
 }
