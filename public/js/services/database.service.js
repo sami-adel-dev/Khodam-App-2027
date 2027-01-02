@@ -231,10 +231,15 @@ const DB = {
     const snap = await getDocFromServer(doc(db, COLLECTIONS.RANK_PUBLICATIONS, encodeURIComponent(termId)));
     return snap.exists() ? snap.data() : null;
   },
+  _enrollmentGuard(student, patch) {
+    if (typeof EnrollmentModel === 'undefined' || !EnrollmentModel) return;
+    EnrollmentModel.assertStudent(student || {}, patch || {});
+  },
   async addStudent(student) {
     if (!CodeGenerator.isValidStudentCode(student.id)) throw new Error('كود غير صالح');
     const allCodes = await this.getAllCodes();
     if (allCodes.has(student.id)) throw new Error('الكود مستخدم');
+    this._enrollmentGuard({}, student);
     await setDoc(doc(db, COLLECTIONS.STUDENTS, student.id), { ...student, uid: student.uid || AuthManager.currentUid, createdAt: serverTimestamp() });
     const cache = this._cacheGet(this.KEYS.STUDENTS); cache.push(student);
     this._cacheSet(this.KEYS.STUDENTS, cache);
@@ -290,6 +295,10 @@ const DB = {
       const merged = [...(Array.isArray(current[field]) ? current[field] : []), ...(Array.isArray(updates[field]) ? updates[field] : [])];
       safeUpdates[field] = [...new Map(merged.map((record, index) => [record.id || record.key || `${field}_${index}`, record])).values()];
     });
+    if (typeof EnrollmentModel !== 'undefined' && EnrollmentModel) {
+      if (updates.academicTerms !== undefined) EnrollmentModel.assertUniqueList(safeUpdates.academicTerms, 'academicTerms', id);
+      if (updates.enrollments !== undefined) EnrollmentModel.assertUniqueList(safeUpdates.enrollments, 'enrollments', id);
+    }
     await updateDoc(doc(db, COLLECTIONS.STUDENTS, id), { ...safeUpdates, updatedAt: serverTimestamp() });
     if (safeUpdates.status === 'خريج' || safeUpdates.isGraduate === true) {
       await setDoc(doc(db, COLLECTIONS.GRADUATES, id), {
@@ -299,6 +308,73 @@ const DB = {
     const cache = this._cacheGet(this.KEYS.STUDENTS);
     const idx = cache.findIndex(s => s.id === id);
     if (idx !== -1) { cache[idx] = { ...cache[idx], ...safeUpdates }; this._cacheSet(this.KEYS.STUDENTS, cache); }
+  },
+  /* حد البيانات للتسجيل: مفتاح فريد (الدارس، الترم). أي استدعاء مباشر
+     لتسجيل دارس في ترم له تسجيل قائم يُرفض برمز ENROLLMENT_EXISTS (INV-02). */
+  async enrollStudent(studentId, enrollment = {}) {
+    const ref = doc(db, COLLECTIONS.STUDENTS, studentId);
+    return this.withRetry(() => runTransaction(db, async transaction => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) {
+        const error = new Error('الدارس غير موجود');
+        error.code = 'not-found';
+        throw error;
+      }
+      if (typeof EnrollmentModel === 'undefined' || !EnrollmentModel) throw new Error('نموذج التسجيل غير محمّل');
+      const current = { ...(snap.data() || {}), id: studentId };
+      const termId = enrollment.termId || (enrollment.term && enrollment.term.id) || '';
+      const book = enrollment.book || enrollment.bookCode || (enrollment.term && enrollment.term.studyBook) || '';
+      const result = EnrollmentModel.addEnrollment(current, enrollment.term || { id: termId, studyBook: book }, {
+        ...enrollment,
+        at: enrollment.at || new Date().toISOString()
+      });
+      if (!result.ok) {
+        const error = new Error(result.message);
+        error.code = result.code;
+        error.termId = result.termId || '';
+        throw error;
+      }
+      transaction.update(ref, {
+        enrollments: result.student.enrollments,
+        academicTerms: result.student.academicTerms,
+        updatedAt: serverTimestamp()
+      });
+      return { ok: true, enrollment: result.enrollment, termRow: result.termRow };
+    }));
+  },
+  /* إعادة كتاب عبر حد البيانات: القديم يُغلق «راسب» كاملًا والجديد محاولة جديدة */
+  async repeatBook(studentId, options = {}) {
+    const ref = doc(db, COLLECTIONS.STUDENTS, studentId);
+    return this.withRetry(() => runTransaction(db, async transaction => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) {
+        const error = new Error('الدارس غير موجود');
+        error.code = 'not-found';
+        throw error;
+      }
+      if (typeof EnrollmentModel === 'undefined' || !EnrollmentModel) throw new Error('نموذج التسجيل غير محمّل');
+      const current = { ...(snap.data() || {}), id: studentId };
+      const result = EnrollmentModel.repeatBook(current, options);
+      if (!result.ok) {
+        const error = new Error(result.message);
+        error.code = result.code || 'ENROLLMENT_BOOK_MISSING';
+        throw error;
+      }
+      transaction.update(ref, {
+        bookAttempts: result.attempts,
+        enrollments: result.enrollments,
+        updatedAt: serverTimestamp()
+      });
+      return result;
+    }));
+  },
+  studentsWithoutBook(students = null, options = {}) {
+    if (typeof EnrollmentModel === 'undefined' || !EnrollmentModel) return [];
+    const list = Array.isArray(students) ? students
+      : (typeof AppData !== 'undefined' && Array.isArray(AppData.students) ? AppData.students : []);
+    const activeTermId = options.activeTermId
+      || (typeof AppData !== 'undefined' && AppData.settings && AppData.settings.activeTermId) || '';
+    return EnrollmentModel.studentsWithoutBook(list, { activeTermId });
   },
   async deleteStudent(id) {
     // أرشفة بدل الحذف النهائي: السجل يبقى للتاريخ ولا يُزال من قاعدة البيانات.
@@ -310,6 +386,12 @@ const DB = {
       const gradSnap = await transaction.get(gradRef);
       if (!studentSnap.exists() && !gradSnap.exists()) return;
       const student = studentSnap.exists() ? studentSnap.data() : gradSnap.data();
+      const lifecycleActor = State.currentUser?.data || State.currentUser;
+      if (typeof Helpers === 'undefined' || !Helpers.canArchiveOrRestore(lifecycleActor, student)) {
+        const denied = new Error('غير مصرح بأرشفة هذا الحساب وفق قيود D2.');
+        denied.code = 'permission-denied';
+        throw denied;
+      }
       let userSnap = null;
       const userRef = student?.uid ? doc(db, COLLECTIONS.USERS, student.uid) : null;
       if (userRef) userSnap = await transaction.get(userRef);
@@ -343,6 +425,12 @@ const DB = {
       const gradSnap = await transaction.get(gradRef);
       if (!studentSnap.exists() && !gradSnap.exists()) return;
       const student = studentSnap.exists() ? studentSnap.data() : gradSnap.data();
+      const lifecycleActor = State.currentUser?.data || State.currentUser;
+      if (typeof Helpers === 'undefined' || !Helpers.canArchiveOrRestore(lifecycleActor, student)) {
+        const denied = new Error('غير مصرح باستعادة هذا الحساب وفق قيود D2.');
+        denied.code = 'permission-denied';
+        throw denied;
+      }
       let userSnap = null;
       const userRef = student?.uid ? doc(db, COLLECTIONS.USERS, student.uid) : null;
       if (userRef) userSnap = await transaction.get(userRef);
@@ -402,6 +490,12 @@ const DB = {
       const profileSnap = await transaction.get(profileRef);
       if (!profileSnap.exists()) return;
       const record = profileSnap.data();
+      const lifecycleActor = State.currentUser?.data || State.currentUser;
+      if (typeof Helpers === 'undefined' || !Helpers.canArchiveOrRestore(lifecycleActor, { ...record, role: record.role || '' })) {
+        const denied = new Error('غير مصرح بأرشفة هذا الحساب وفق قيود D2.');
+        denied.code = 'permission-denied';
+        throw denied;
+      }
       const targetUid = uid || record.uid || (collectionName !== COLLECTIONS.SERVANTS ? docId : '');
       const userRef = targetUid ? doc(db, COLLECTIONS.USERS, targetUid) : null;
       const authRef = targetUid ? doc(db, COLLECTIONS.AUTHORIZATIONS, targetUid) : null;
@@ -430,6 +524,12 @@ const DB = {
       const profileSnap = await transaction.get(profileRef);
       if (!profileSnap.exists()) return;
       const record = profileSnap.data();
+      const lifecycleActor = State.currentUser?.data || State.currentUser;
+      if (typeof Helpers === 'undefined' || !Helpers.canArchiveOrRestore(lifecycleActor, { ...record, role: record.role || '' })) {
+        const denied = new Error('غير مصرح باستعادة هذا الحساب وفق قيود D2.');
+        denied.code = 'permission-denied';
+        throw denied;
+      }
       const targetUid = uid || record.uid || (collectionName !== COLLECTIONS.SERVANTS ? docId : '');
       const userRef = targetUid ? doc(db, COLLECTIONS.USERS, targetUid) : null;
       const authRef = targetUid ? doc(db, COLLECTIONS.AUTHORIZATIONS, targetUid) : null;
@@ -466,6 +566,12 @@ const DB = {
       const servantSnap = await transaction.get(servantRef);
       if (!servantSnap.exists()) return;
       const servant = servantSnap.data();
+      const lifecycleActor = State.currentUser?.data || State.currentUser;
+      if (typeof Helpers === 'undefined' || !Helpers.canArchiveOrRestore(lifecycleActor, { ...servant, role: servant.role || 'servant' })) {
+        const denied = new Error('غير مصرح بأرشفة هذا الحساب وفق قيود D2.');
+        denied.code = 'permission-denied';
+        throw denied;
+      }
       const userRef = servant.uid ? doc(db, COLLECTIONS.USERS, servant.uid) : null;
       const authRef = servant.uid ? doc(db, COLLECTIONS.AUTHORIZATIONS, servant.uid) : null;
       const userSnap = userRef ? await transaction.get(userRef) : null;
@@ -510,8 +616,10 @@ const DB = {
       cb(d);
     }, () => {});
   },
-  async updatePriest(id, updates) {
-    await updateDoc(doc(db, COLLECTIONS.PRIESTS, id), { ...updates, updatedAt: serverTimestamp() });
+  async updatePriest() {
+    const denied = new Error('تعديل حساب الأب الكاهن غير متاح من التطبيق وفق D2.');
+    denied.code = 'permission-denied';
+    throw denied;
   },
   async getAdmins() {
     if (State.currentUser?.type === 'student') return [];
@@ -532,7 +640,16 @@ const DB = {
     }, () => {});
   },
   async updateAdmin(id, updates) {
-    await updateDoc(doc(db, COLLECTIONS.ADMINS, id), { ...updates, updatedAt: serverTimestamp() });
+    const actor = State.currentUser?.data || State.currentUser;
+    if (typeof Helpers === 'undefined' || !Helpers.isFatherPriest(actor)) {
+      const denied = new Error('تعديل حسابات القيادة مقصور على الأب الكاهن وفق D2.');
+      denied.code = 'permission-denied';
+      throw denied;
+    }
+    const safe = { ...updates };
+    delete safe.role;
+    delete safe.uid;
+    await updateDoc(doc(db, COLLECTIONS.ADMINS, id), { ...safe, updatedAt: serverTimestamp() });
   },
   async getAuthorizationRequests() {
     if (State.currentUser?.type === 'student') return [];
@@ -640,11 +757,24 @@ const DB = {
   },
 
   /* مرآة حالة نتيجة الترم: تقرأها القواعد بدل قراءة ملف الدارس كله */
-  async setTermResultStatus(studentId, termId, status) {
+  async setTermResultStatus(studentId, termId, status, state, identity = {}) {
     if (!studentId || !termId) return;
-    await setDoc(doc(db, COLLECTIONS.TERM_RESULT_STATUS, `${studentId}__${termId}`), {
+    const payload = {
       studentId: String(studentId), termId: String(termId), status: String(status || 'not_created'), updatedAt: serverTimestamp()
-    }, { merge: true });
+    };
+    if (state) payload.state = String(state);
+    /* D2: هوية المحضّر/المراجع/المعتمِد تُكتب مع المرآة ليحرسها الخادم.
+       الحقول الفارغة تمسح هوية الدورة السابقة بعد إعادة الاحتساب أو التصحيح. */
+    const fields = ['preparedById', 'preparedBy', 'preparedByRole',
+      'reviewedById', 'reviewedBy', 'reviewedByRole',
+      'approvedById', 'approvedBy', 'approvedByRole',
+      'preliminaryApprovedById', 'preliminaryApprovedBy'];
+    fields.forEach(field => {
+      if (identity && Object.prototype.hasOwnProperty.call(identity, field)) {
+        payload[field] = String(identity[field] || '');
+      }
+    });
+    await setDoc(doc(db, COLLECTIONS.TERM_RESULT_STATUS, `${studentId}__${termId}`), payload, { merge: true });
   },
 
   async getServantsAttendance() {
@@ -938,6 +1068,38 @@ const DB = {
     try {
       await addDoc(collection(db, COLLECTIONS.LOGS), { ...log, user: State.currentUser?.data?.name || '', userId: AuthManager.currentUid, timestamp: serverTimestamp() });
     } catch (e) {}
+  },
+  /* قيد تدقيق ملحق فقط (INV-09): يُكتب في سجل ملحق لا يُعدَّل ولا يُحذف،
+     بالشكل المطلوب في القسم 5 (فاعل، إجراء، هدف، قبل/بعد، سبب، وقت، نتيجة). */
+  async addAuditEntry(entry) {
+    try {
+      const summary = (typeof AuditEntry !== 'undefined' && typeof AuditEntry.summary === 'function')
+        ? AuditEntry.summary(entry)
+        : `${entry?.actorRef?.name || ''}: ${entry?.action || ''}`;
+      const after = entry?.after || {};
+      const result = await addDoc(collection(db, COLLECTIONS.LOGS), {
+        action: String(entry?.action || 'audit').slice(0, 200),
+        details: String(summary || '').slice(0, 2000),
+        studentId: String(entry?.studentId || ''),
+        termId: String(entry?.termId || ''),
+        targetType: String(entry?.targetType || ''),
+        targetId: String(entry?.targetId || ''),
+        policyVersionId: String(after.policyVersionId || ''),
+        policyFingerprint: String(after.fingerprint || after.policyFingerprint || ''),
+        auditEntry: entry || null,
+        actorName: entry?.actorRef?.name || '',
+        actorUid: entry?.actorRef?.uid || '',
+        actorRole: entry?.actorRef?.role || '',
+        actorRoleLabel: entry?.actorRef?.roleLabel || '',
+        user: State.currentUser?.data?.name || '',
+        userId: AuthManager.currentUid,
+        timestamp: serverTimestamp()
+      });
+      return { ok: true, entryId: entry?.entryId || '', id: result?.id || '' };
+    } catch (e) {
+      console.error('addAuditEntry failed:', e?.message || e);
+      return { ok: false, error: e?.message || '' };
+    }
   },
   /* تفويضات النسخ الاحتياطي/الاعتماد النهائي: قراءة اختيارية.
      التنبيه المرئي لأصحاب الشاشة وحدهم (notify=true). الأدوار التي لا تملك الشاشة

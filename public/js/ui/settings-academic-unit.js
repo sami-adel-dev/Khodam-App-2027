@@ -450,6 +450,11 @@ const SettingsAcademic = (() => {
     const book = term.studyBook
       || (batch && typeof AcademicBatches !== 'undefined' && position > 0 ? AcademicBatches.bookForSlot(batch.id, position) : '');
     const snapshot = Boolean((settings().termSnapshots || {})[term.id]);
+    /* شارة حالة الترم من النموذج الموحد، وبلا نموذج رُجع البديل القديم */
+    const fallbackBadge = `<span class="chip ${approved ? 'ok' : 'gold'}">${approved ? 'معتمد' : 'مسودة'}</span>`;
+    const termBadgeHtml = (typeof UI !== 'undefined' && typeof UI.termStateBadge === 'function')
+      ? UI.termStateBadge(term.id, fallbackBadge)
+      : fallbackBadge;
     const resultsPending = (AppData.students || []).reduce((sum, student) => sum + (Array.isArray(student?.academicTerms)
       ? student.academicTerms.filter(item => item && String(item.termId || '') === String(term.id)
         && ['under_review', 'pending_approval', 'correction_requested'].includes(item.resultStatus)).length
@@ -467,7 +472,7 @@ const SettingsAcademic = (() => {
           <div class="card-title">${navIconHtml('📅')} ${esc(term.termLabel || term.id)}</div>
           <div class="card-note">${esc(book || 'بلا كتاب مقرر')}${term.academicYear ? ` · ${esc(term.academicYear)}` : ''}</div>
         </div>
-        <span class="chip ${approved ? 'ok' : 'gold'}">${approved ? 'معتمد' : 'مسودة'}</span>
+        ${termBadgeHtml}
       </div>
       <div class="gold-line"></div>
       <div class="pair-row">
@@ -516,10 +521,34 @@ const SettingsAcademic = (() => {
   }
 
   /* ---------------- إغلاق الترم: على محرك التثبيت، وقرار الأب الكاهن ---------------- */
+  function showCloseBlockers(term, gate) {
+    const label = typeof RESULT_STATUSES !== 'undefined' ? RESULT_STATUSES : {};
+    if (typeof showModal !== 'function') {
+      toast(`لا يمكن إغلاق الترم: ${gate.count} دارسًا لم تُعتمد نتائجهم (TERM_HAS_UNAPPROVED_RESULTS)`, 'error');
+      return gate;
+    }
+    const rows = (gate.unapproved || []).map(item => `<tr>
+      <td>${esc(item.name || item.studentId)}</td>
+      <td>${esc(item.studentId)}</td>
+      <td>${esc(item.resultState || '')}</td>
+      <td>${esc(label[item.resultStatus] || item.resultStatus || '—')}</td>
+    </tr>`).join('');
+    showModal(`<h3>لا يمكن إغلاق الترم ${term ? `— ${esc(term.termLabel || term.id)}` : ''}</h3>
+      <div class="gold-line"></div>
+      <div class="warn-msg">لا يُغلق الترم قبل اعتماد جميع نتائج دارسيه. رمز المنع: <b>TERM_HAS_UNAPPROVED_RESULTS</b> — ${esc(ArCount.number(gate.count))} دارسًا لم تُعتمد نتائجهم:</div>
+      <div class="table-wrap mt-2"><table><thead><tr><th>الدارس</th><th>الكود</th><th>حالة النتيجة</th><th>الوصف</th></tr></thead><tbody>${rows || '<tr><td colspan="4">—</td></tr>'}</tbody></table></div>
+      <div class="modal-actions mt-2"><button type="button" class="btn btn-outline" onclick="closeModal()">إغلاق</button></div>`, 'modal-lg');
+    return gate;
+  }
+
   function closeTerm() {
     const term = selectedTerm();
     if (!term) return toast('اختر ترمًا أولًا', 'error');
     if (!isReviewer()) return toast('إغلاق الترم قرار الأب الكاهن', 'error');
+    if (typeof ResultEngine !== 'undefined' && typeof ResultEngine.termCloseGate === 'function') {
+      const gate = ResultEngine.termCloseGate(term.id);
+      if (!gate.ok) return showCloseBlockers(term, gate);
+    }
     if (typeof showModal !== 'function') return;
     const frozen = Boolean((settings().termSnapshots || {})[term.id]);
     showModal(`<h3>إغلاق الترم</h3>
@@ -533,6 +562,12 @@ const SettingsAcademic = (() => {
 
   function confirmCloseTerm(termId) {
     if (typeof closeModal === 'function') closeModal();
+    if (!isReviewer()) return toast('إغلاق الترم قرار الأب الكاهن', 'error');
+    if (typeof ResultEngine === 'undefined' || typeof ResultEngine.termCloseGate !== 'function') {
+      return toast('محرك النتيجة غير محمّل — لا يمكن التحقق من اعتماد النتائج', 'error');
+    }
+    const gate = ResultEngine.termCloseGate(termId);
+    if (!gate.ok) return showCloseBlockers(termById(termId), gate);
     if (typeof freezeTermSnapshot !== 'function') return toast('محرك التثبيت غير محمّل', 'error');
     /* الكتابة على محرك التثبيت القائم: لا نسخة ثانية من المنطق */
     return freezeTermSnapshot(termId);

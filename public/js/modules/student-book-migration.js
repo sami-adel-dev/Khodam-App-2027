@@ -180,8 +180,12 @@ const StudentBookMigrationUI = (() => {
         const academicTerms = StudentBookMigration.nextAcademicTerms(student, item, catalog, versionFor, auditId);
         const updates = { academicTerms };
         if (item.action === 'set') updates.studyBook = item.targetBook;
+        if (typeof EnrollmentModel !== 'undefined' && typeof EnrollmentModel.enrollmentsFromTerms === 'function') {
+          updates.enrollments = EnrollmentModel.enrollmentsFromTerms({ ...student, academicTerms, studyBook: updates.studyBook || student.studyBook });
+        }
         await DB.updateStudent(item.studentId, updates);
         student.academicTerms = academicTerms;
+        if (Array.isArray(updates.enrollments)) student.enrollments = updates.enrollments;
         if (item.action === 'set') student.studyBook = item.targetBook;
         /* بصمة ما كتبه الترحيل نفسه: الرجوع يقارن بها ولا يكتب فوق تعديل لاحق */
         afterSignatures[item.studentId] = StudentBookMigration.signature(student);
@@ -274,7 +278,11 @@ const StudentBookMigrationUI = (() => {
         .filter(term => !(addedIds.has(String(term.termId)) && String(term.migrationId || '') === String(migrationId)))
         .map(term => marked.has(String(term.termId)) ? { ...term, registrationStatus: marked.get(String(term.termId)) } : term);
       try {
-        await DB.updateStudent(entry.studentId, { studyBook: entry.beforeBook || '', academicTerms });
+        const updates = { studyBook: entry.beforeBook || '', academicTerms };
+        if (typeof EnrollmentModel !== 'undefined' && typeof EnrollmentModel.enrollmentsFromTerms === 'function') {
+          updates.enrollments = EnrollmentModel.enrollmentsFromTerms({ ...student, academicTerms, studyBook: updates.studyBook });
+        }
+        await DB.updateStudent(entry.studentId, updates);
         restored.push(entry.studentId);
       } catch (_) { skipped.push({ studentId: entry.studentId, name: entry.name, reason: 'تعذّرت الكتابة' }); }
     }

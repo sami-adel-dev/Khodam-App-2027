@@ -236,24 +236,26 @@ const AppShell = (() => {
     /* ملخص الأسبوع: يُبنى عند القراءة من نفس رقمي بطاقة الدارس (الحضور والنوتة)،
        بلا مهمة مجدولة وبلا حساب جديد — يقرأ ما يقرأه المحرك في الشاشة نفسها. */
     const studentRecord = (user && user.type === 'student') ? user.data : null;
-    if (studentRecord && typeof TermPerformance !== 'undefined' && typeof AppData !== 'undefined') {
+    if (studentRecord && typeof ResultEngine !== 'undefined' && typeof ResultEngine.resultView === 'function' && typeof AppData !== 'undefined') {
       try {
         const termId = TermPerformance.currentTermId();
-        const perf = TermPerformance.calculate(studentRecord, termId);
+        const resolved = ResultEngine.resultView(studentRecord, termId, { withLive: true });
+        const perf = resolved.live;
+        const view = resolved.view;
         const recordedAttendance = (perf.attendanceRecords || []).length > 0;
         const recordedNote = (perf.notes || []).length > 0;
         if (recordedAttendance || recordedNote) {
           const now = new Date();
           const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
           const weekKey = `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, '0')}-${String(monday.getDate()).padStart(2, '0')}`;
-          const attendanceText = recordedAttendance ? `الحضور ${perf.attendance.percentage}%` : 'الحضور لم يُسجَّل بعد';
-          const noteText = recordedNote ? `النوتة ${perf.spiritualCommitment}%` : 'النوتة لم تُسجَّل بعد';
+          const attendanceText = recordedAttendance ? `الحضور ${view.sections?.attendance?.actualPercent}%` : 'الحضور لم يُسجَّل بعد';
+          const noteText = recordedNote ? `النوتة ${view.sections?.spiritual?.overall}%` : 'النوتة لم تُسجَّل بعد';
           items.push({
             id: `digest_${termId}_${weekKey}`,
             sourceId: `digest_${termId}_${weekKey}`,
             entityType: 'digest',
             title: 'ملخص الأسبوع',
-            message: `${attendanceText} · ${noteText} — الحد ${perf.examEntryRequired}% لكل منهما.`,
+            message: `${attendanceText} · ${noteText} — الحد ${view.limits?.minExamEntryPercent}% لكل منهما.`,
             createdAt: monday.toISOString(),
             readAt: null,
             status: 'unread'

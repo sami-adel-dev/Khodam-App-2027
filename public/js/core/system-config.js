@@ -411,6 +411,17 @@ const SystemConfig = {
     return (s.termSnapshots && typeof s.termSnapshots === 'object') ? s.termSnapshots : {};
   },
   termSnapshot(termId) { return this.termSnapshots()[String(termId)] || null; },
+  /* سجل إغلاق الترم: يُكتب مع لقطة الإغلاق في settings/main، ويُقرأ منه
+     هل أُغلق الترم فعلًا ومن أغلقه ومتى وبأي إصدار سياسة. */
+  termClosures() {
+    const s = this._settings();
+    return (s.termClosures && typeof s.termClosures === 'object') ? s.termClosures : {};
+  },
+  termClosure(termId) { return this.termClosures()[String(termId)] || null; },
+  termClosed(termId) {
+    const closure = this.termClosure(termId);
+    return Boolean(closure && closure.closedAt);
+  },
   /* هل يوجد في هذا الترم نتيجة معتمدة؟ بعد الاعتماد لا تُمس لقطة الترم:
      أي تعديل على النسب يسري على الترم الجاري أو القادم، لا على المنشور. */
   termHasApprovedResults(termId) {
@@ -435,6 +446,29 @@ const SystemConfig = {
     if (list && list.length) return list.map(item => ({ ...item }));
     return (typeof AppData !== 'undefined' && Array.isArray(AppData.subjects)) ? AppData.subjects.map(item => ({ ...item })) : [];
   },
+  /* إصدار السياسة لهذا الترم: إصدار محفوظ في اللقطة، أو مشتق من إعدادات
+     الترم المعتمدة، أو من الإعدادات الحية. نواة نقية: لا تلمس بيانات هنا. */
+  policyVersionFor(termId, source = null, meta = {}) {
+    if (typeof PolicyVersion === 'undefined') return null;
+    const src = source || {};
+    if (src.policyVersion && src.policyVersion.policyVersionId) return src.policyVersion;
+    const snap = termId ? this.termSnapshot(termId) : null;
+    if (snap && snap.policyVersion && snap.policyVersion.policyVersionId && meta.preferSnapshot !== false && !src.policyVersionId) {
+      return snap.policyVersion;
+    }
+    const record = meta.record !== undefined ? meta.record : (termId ? this.termSettingsRecord(termId) : null);
+    const info = { ...meta };
+    if (record) info.record = record;
+    if (info.frozen === undefined) info.frozen = Boolean(src.frozen || meta.frozen);
+    return PolicyVersion.fromPolicy(termId, src, info);
+  },
+  _withPolicyVersion(result, pv) {
+    if (!pv) return result;
+    result.policyVersionId = pv.policyVersionId;
+    result.policyFingerprint = pv.fingerprint;
+    result.policyVersion = pv;
+    return result;
+  },
   /* بناء لقطة سياسة ترم: إما من الإعدادات الحالية (وقت الحفظ)
      أو من القيم التي حُكم بها فعلًا (`policyUsed` في سجل الاحتساب) وقت الاعتماد. */
   buildTermSnapshot(termId, options = {}) {
@@ -458,7 +492,7 @@ const SystemConfig = {
       : ((Array.isArray(s.courseworkBonus) && s.courseworkBonus.length) ? s.courseworkBonus : (typeof CourseworkEngine !== 'undefined' ? CourseworkEngine.bonusItems() : []));
     const label = [period?.studyBook, period?.termLabel, period?.academicYear].filter(Boolean).join(' — ') || String(termId);
     const actor = this.actorStamp(options.actor);
-    return {
+    const snapshot = {
       termId: String(termId),
       capturedAt: actor.at,
       capturedBy: actor.name,
@@ -500,6 +534,33 @@ const SystemConfig = {
       courseworkPsalmsStartTermMonth: (this._settings().courseworkPsalmsStartTermMonth ?? 1),
       gradingWeights: { ...gradingWeights }
     };
+    if (typeof PolicyVersion !== 'undefined') {
+      let version = null;
+      if (used && used.policyVersion && used.policyVersion.policyVersionId) {
+        version = used.policyVersion;
+      } else if (used && used.policyVersionId && used.policyFingerprint) {
+        version = PolicyVersion.fromPolicy(termId, {
+          ...used,
+          policyVersion: undefined,
+          policyVersionId: used.policyVersionId,
+          policyFingerprint: used.policyFingerprint
+        }, { frozen: true });
+        if (!version.policyVersionId) version = { ...version, policyVersionId: used.policyVersionId, fingerprint: used.policyFingerprint, payloadFingerprint: used.policyFingerprint };
+      } else {
+        const record = this.termSettingsRecord(termId);
+        version = PolicyVersion.fromPolicy(termId, snapshot, {
+          frozen: true,
+          record,
+          source: options.source || 'manual'
+        });
+      }
+      if (version) {
+        snapshot.policyVersionId = version.policyVersionId;
+        snapshot.policyFingerprint = version.fingerprint;
+        snapshot.policyVersion = version;
+      }
+    }
+    return snapshot;
   },
   /* تُدمج لقطة سياسة الترم في كائن الإعدادات قبل حفظه: اللقطة تُحفظ مع الإعدادات نفسها.
      قبل اعتماد أي نتيجة في الترم تُحدَّث اللقطة (تسري على الترم الجاري)،
@@ -548,13 +609,41 @@ const SystemConfig = {
     if (typeof DB !== 'undefined' && typeof DB.addLog === 'function') {
       await DB.addLog({
         action: 'تثبيت نسخة إعدادات ترم',
-        details: `${snapshot.label} — ${snapshot.source === 'approval' ? 'لحظة الاعتماد' : 'مع حفظ الإعدادات'} • إصدار ${snapshot.settingsVersion}${snapshot.capturedBy ? ` • ${snapshot.capturedBy}` : ''}`,
+        details: `${snapshot.label} — ${snapshot.source === 'approval' ? 'لحظة الاعتماد' : 'مع حفظ الإعدادات'} • إصدار ${snapshot.settingsVersion}${snapshot.policyVersionId ? ` • سياسة ${snapshot.policyVersionId} (${snapshot.policyFingerprint})` : ''}${snapshot.capturedBy ? ` • ${snapshot.capturedBy}` : ''}`,
         snapshotTerm: snapshot.termId,
+        policyVersionId: snapshot.policyVersionId || '',
+        policyFingerprint: snapshot.policyFingerprint || '',
         actorName: snapshot.capturedBy || a.name,
         actorUid: snapshot.capturedById || a.uid,
         actorRole: snapshot.capturedByRole || a.role,
         actorRoleLabel: snapshot.capturedByRoleLabel || a.roleLabel
       });
+    }
+    if (typeof AuditEntry !== 'undefined' && typeof AuditEntry.append === 'function') {
+      try {
+        await AuditEntry.append(AuditEntry.build({
+          actor: {
+            uid: snapshot.capturedById || a.uid,
+            name: snapshot.capturedBy || a.name,
+            role: snapshot.capturedByRole || a.role,
+            roleLabel: snapshot.capturedByRoleLabel || a.roleLabel
+          },
+          action: 'policy.snapshot',
+          targetType: 'PolicyVersion',
+          targetId: snapshot.policyVersionId || snapshot.termId,
+          before: null,
+          after: {
+            termId: snapshot.termId,
+            policyVersionId: snapshot.policyVersionId || '',
+            fingerprint: snapshot.policyFingerprint || '',
+            settingsVersion: snapshot.settingsVersion || '',
+            source: snapshot.source || ''
+          },
+          reason: snapshot.source === 'approval' ? 'تثبيت إصدار السياسة لحظة الاعتماد' : 'تثبيت إصدار السياسة مع حفظ الإعدادات',
+          at: snapshot.capturedAt || new Date().toISOString(),
+          result: { captured: true }
+        }));
+      } catch (error) { console.error('تعذر كتابة قيد تدقيق السياسة', error); }
     }
     return { captured: true, snapshot };
   },
@@ -675,7 +764,7 @@ const SystemConfig = {
       ? this._deriveGateAliases(this._merge(SYSTEM_CONFIG_DEFAULTS.successPolicy, snap.successPolicy), this._merge(SYSTEM_CONFIG_DEFAULTS.spiritualPolicy, snap.spiritualPolicy))
       : this._deriveGateAliases(this._merge(SYSTEM_CONFIG_DEFAULTS.successPolicy, liveSuccess), this._merge(SYSTEM_CONFIG_DEFAULTS.spiritualPolicy, liveSpiritual));
     if (!snap) {
-      return {
+      const live = {
         frozen: false,
         totalWeeks: Number(s.totalWeeks) || 0,
         totalLectures: Number(s.totalLectures) || 0,
@@ -697,8 +786,12 @@ const SystemConfig = {
         /* ترم بلا لقطة: مكتبة المواد الحية بعد تطبيق منهجه */
         subjects: this.applyCurriculum(this.liveSubjects(), termId)
       };
+      if (typeof PolicyVersion !== 'undefined') {
+        this._withPolicyVersion(live, this.policyVersionFor(termId, live, { frozen: false }));
+      }
+      return live;
     }
-    return {
+    const frozen = {
       frozen: true,
       capturedAt: snap.capturedAt || '',
       capturedBy: snap.capturedBy || '',
@@ -727,6 +820,28 @@ const SystemConfig = {
         termId
       )
     };
+    if (typeof PolicyVersion !== 'undefined') {
+      let pv = (snap.policyVersion && snap.policyVersion.policyVersionId) ? snap.policyVersion : null;
+      if (!pv && snap.policyVersionId && snap.policyFingerprint) {
+        pv = {
+          policyVersionId: snap.policyVersionId,
+          termRef: String(termId),
+          version: Number(snap.policyVersion && snap.policyVersion.version) || 1,
+          effectiveFrom: snap.capturedAt || '',
+          payload: PolicyVersion.normalizePolicy(frozen),
+          fingerprint: snap.policyFingerprint,
+          payloadFingerprint: snap.policyFingerprint,
+          frozen: true,
+          source: 'frozen'
+        };
+      }
+      if (!pv) {
+        /* لقطة قديمة بلا إصدار محفوظ: بصمة ثابتة من محتوى اللقطة وحده */
+        pv = PolicyVersion.fromPolicy(termId, { ...frozen, frozen: true }, { frozen: true, version: 1, record: null });
+      }
+      this._withPolicyVersion(frozen, pv);
+    }
+    return frozen;
   },
 
   // ============================================================
@@ -735,7 +850,7 @@ const SystemConfig = {
   /* فرق القيم بين ما كان محفوظًا وما سيُحفظ: مسار كل قيمة وقيمتها قبل وبعد. */
   settingsDiff(before, after) {
     const out = [];
-    const skip = new Set(['settingsMeta', 'termSnapshots', 'termSnapshotHistory', 'settingsVersion', 'updatedAt', 'createdAt']);
+    const skip = new Set(['settingsMeta', 'termSnapshots', 'termSnapshotHistory', 'termClosures', 'settingsVersion', 'updatedAt', 'createdAt']);
     const norm = value => {
       if (value === null || value === undefined) return '';
       if (typeof value === 'object') return JSON.stringify(value);

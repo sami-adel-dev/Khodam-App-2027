@@ -106,9 +106,18 @@ const SettingsPoliciesUnit = (() => {
       if (!entry) return '';
       const scope = entry.scope === 'term' ? '<span class="chip gold">للترم</span>' : '<span class="chip navy">عام</span>';
       const starts = entry.scope === 'term' ? day(term?.startDate) : '—';
-      const state = entry.approvalRequired
-        ? (termApproved() ? '<span class="badge badge-success">معتمد</span>' : '<span class="badge badge-warning">بانتظار الاعتماد</span>')
-        : '<span class="badge badge-info">لا يحتاج اعتمادًا</span>';
+      /* حالة القيمة من النموذج الموحد: مفاتيح الترم تقرأ اعتماد إصداره، وغيرها
+         يقول إنه يحتاج اعتمادًا أو لا يحتاجه. بلا النموذج رُجع البديل القديم. */
+      let state;
+      if (typeof ValueState !== 'undefined' && typeof UI !== 'undefined' && typeof UI.valueBadge === 'function') {
+        const termState = entry.scope === 'term' && term ? ValueState.stateOfTerm(term.id) : null;
+        const keyState = ValueState.stateOfKey(key, { termApproved: entry.scope === 'term' ? undefined : termApproved() });
+        state = UI.valueBadge({ state: termState || keyState });
+      } else {
+        state = entry.approvalRequired
+          ? (termApproved() ? '<span class="badge badge-success">معتمد</span>' : '<span class="badge badge-warning">بانتظار الاعتماد</span>')
+          : '<span class="badge badge-info">لا يحتاج اعتمادًا</span>';
+      }
       const shown = displayValue(key);
       if (!shown) return '';
       return `<tr>
@@ -170,9 +179,18 @@ const SettingsPoliciesUnit = (() => {
     </div>`;
   }
 
-  const saveButton = () => `<div class="flex gap-1 mt-2">
+  const canSavePolicies = () => {
+    try {
+      if (typeof State === 'undefined' || typeof Helpers === 'undefined') return false;
+      const user = State.currentUser;
+      if (!user || (typeof Helpers.isDeveloper === 'function' && Helpers.isDeveloper(user))) return false;
+      const data = user.data || user;
+      return Helpers.isFatherPriest(data) || Helpers.isServiceManager(data);
+    } catch (_) { return false; }
+  };
+  const saveButton = () => (canSavePolicies() ? `<div class="flex gap-1 mt-2">
     <button type="button" class="btn btn-primary btn-sm" onclick="saveSystemPolicies()">💾 حفظ السياسات واللوائح</button>
-  </div>`;
+  </div>` : '');
 
   function renderPanel(tabKey = 'attendance', withRegisters = true) {
     const tab = tabOf(tabKey);

@@ -27,18 +27,18 @@ function myAccountTermLine() {
    النتيجة لا تظهر إلا بعد اعتمادها، كما في بطاقة النتيجة: الطالب يرى المعتمد لا المسودة. */
 function myAccountPerformanceSummary(record) {
   try {
-    if (typeof TermPerformance === 'undefined' || typeof TermPerformance.calculate !== 'function') return null;
+    if (typeof ResultEngine === 'undefined' || typeof ResultEngine.resultView !== 'function') return null;
     const termId = TermPerformance.currentTermId();
-    const result = TermPerformance.calculate(record, termId);
-    const entry = TermPerformance.resultEntry(record, termId) || {};
-    const approved = entry.resultStatus === 'approved';
+    const resolved = ResultEngine.resultView(record, termId, { withLive: true });
+    const view = resolved.view;
+    const approved = resolved.useSaved;
     const percent = value => (value === null || value === undefined || Number.isNaN(Number(value)))
       ? '—'
       : `${Number(value).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
     return {
-      attendance: percent(result?.attendance?.percentage),
-      spiritual: percent(result?.spiritualCommitment),
-      verdict: approved ? (entry.verdictLabel || '—') : 'لم تُعتمد بعد'
+      attendance: percent(view.sections?.attendance?.actualPercent),
+      spiritual: percent(view.sections?.spiritual?.overall),
+      verdict: approved ? (view.verdictLabel || '—') : 'لم تُعتمد بعد'
     };
   } catch (_) { return null; }
 }

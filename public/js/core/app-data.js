@@ -164,6 +164,15 @@ const AppData = {
         courseworkBonus: COURSEWORK_BONUS_DEFAULT.map(defaultItem =>
           ({ ...defaultItem, ...(savedBonus.find(item => item.key === defaultItem.key) || {}) }))
       };
+      /* بيانات قديمة فيها ترم مكرر أو دفعة مشتقة محفوظة: تُنظَّف عند القراءة
+         فلا تظهر في التقويم ولا تُقرأ كسجل (INV-07). التنظيف لا يكتب على الخادم. */
+      const repaired = (typeof SettingsRegistry !== 'undefined' && typeof SettingsRegistry.sanitize === 'function')
+        ? SettingsRegistry.sanitize(normalizedSettings)
+        : { settings: normalizedSettings, removed: { terms: 0, batches: 0 } };
+      if (repaired.removed && (repaired.removed.terms || repaired.removed.batches)) {
+        console.warn('نُظِّفت بيانات الإعدادات عند القراءة:', repaired.removed);
+      }
+      const cleanSettings = repaired.settings;
       const uniqueServants = [...new Map(servants.map(servant => [servant.code || servant.id, servant])).values()];
       Object.assign(this, {
         students,
@@ -184,7 +193,7 @@ const AppData = {
         attendance,
         servantsAttendance,
         visitationNotes: notes,
-        settings: normalizedSettings,
+        settings: cleanSettings,
         settingsLoaded: true,
         /* قاعدة فاضية: لا وثيقة إعدادات بعد. تُقرأ الشاشات هذه العلامة فتقول
            «لم يُضبط بعد» بدل أن تدّعي فشل تحميل. */

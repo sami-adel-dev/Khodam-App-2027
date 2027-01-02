@@ -18,6 +18,16 @@
       "hosting": {
         "v3": [
           "khodam-v3"
+        ],
+        "main": [
+          "khodam-app-sys"
+        ]
+      }
+    },
+    "629584943874": {
+      "hosting": {
+        "main": [
+          "khodam-app-sys"
         ]
       }
     }

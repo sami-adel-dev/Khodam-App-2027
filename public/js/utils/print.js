@@ -494,27 +494,21 @@ function buildStudentAcademicFileHtml(student, index, total, rankCache = new Map
   const summaryRows = [];
   const sections = [];
   terms.forEach(period => {
-    const saved = TermPerformance.resultEntry(student, period.id);
-    const status = saved.resultStatus || 'not_created';
-    const live = ResultEngine.evaluate(student, period.id);
-    const useSaved = status === 'approved' && Array.isArray(saved.subjects) && saved.subjects.length > 0;
+    const canonical = ResultEngine.resultView(student, period.id, { withLive: true });
+    const saved = canonical.saved || {};
+    const status = canonical.status;
+    const live = canonical.live;
+    const useSaved = canonical.useSaved;
     const hasData = useSaved || live.rows.some(row => row.hasData) || live.courseworkTotal > 0 || live.spiritualCommitment > 0;
     if (!hasData && status === 'not_created') return;
-    const limits = (useSaved && saved.limits) ? saved.limits : live.limits;
-    const view = useSaved ? {
-      verdictLabel: saved.verdictLabel || live.verdict.label,
-      verdictKey: saved.verdictKey || live.verdict.key,
-      gates: saved.gates || live.gates,
-      graduation: saved.graduation || live.graduation,
-      sections: saved.sections || live.sections,
-      reasons: Array.isArray(saved.reasons) && saved.reasons.length ? saved.reasons : live.reasons
-    } : {
-      verdictLabel: live.verdict.label,
-      verdictKey: live.verdict.key,
-      gates: live.gates,
-      graduation: live.graduation,
-      sections: live.sections,
-      reasons: live.reasons
+    const limits = canonical.view.limits;
+    const view = {
+      verdictLabel: canonical.view.verdictLabel,
+      verdictKey: canonical.view.verdictKey,
+      gates: canonical.view.gates,
+      graduation: canonical.view.graduation,
+      sections: canonical.view.sections,
+      reasons: canonical.view.reasons
     };
     const label = [period.studyBook, period.termLabel, period.academicYear].filter(Boolean).join(' — ') || period.id;
     summaryRows.push(`<tr>
@@ -537,7 +531,7 @@ function buildStudentAcademicFileHtml(student, index, total, rankCache = new Map
         </div>
         ${ranks.length ? `<div class="print-meta"><span><strong>ترتيب حالي مستقل عن الاعتماد:</strong> ${RankingEngine.reportScope()}<br>${ranks.join(' • ')}</span></div>` : ''}
         ${resultSectionsPrintHtml(view.sections || {}, limits, fmt, { gates: view.gates, graduation: view.graduation })}
-        ${view.reasons.length ? `<div class="print-meta"><span><strong>موقف الدارس الحالي بسبب:</strong> ${Helpers.escapeHtml(view.reasons.join(' • '))}</span></div>` : ''}
+        ${(useSaved || view.reasons.length) ? `<div class="print-meta"><span><strong>موقف الدارس الحالي بسبب:</strong> ${view.reasons.length ? Helpers.escapeHtml(view.reasons.join(' • ')) : '—'}</span></div>` : ''}
         <div class="print-meta">
           <span><strong>المصدر:</strong> ${useSaved ? 'النتيجة المعتمدة المحفوظة' : 'حساب حالي من السجلات المسجّلة'}</span>
           <span><strong>الاحتساب:</strong> ${Helpers.escapeHtml(saved.computedBy || '—')}${saved.computedByRoleLabel ? ` (${Helpers.escapeHtml(saved.computedByRoleLabel)})` : ''} — ${Helpers.escapeHtml(Helpers.formatDateTime(saved.computedAt) || '—')}</span>
@@ -627,24 +621,19 @@ function buildResultStatementHtml(student, termId, index, total, rankCache = new
   if (!student || typeof ResultEngine === 'undefined') return '';
   const term = termId || TermPerformance.currentTermId();
   const ranks = RankingEngine.academicRankLines(student, term, rankCache);
-  const live = ResultEngine.evaluate(student, term);
-  const saved = TermPerformance.resultEntry(student, term);
-  const status = saved.resultStatus || 'not_created';
-  const useSaved = status === 'approved' && Array.isArray(saved.subjects) && saved.subjects.length > 0;
-  const period = live.period || {};
-  const limits = (useSaved && saved.limits) ? saved.limits : live.limits;
-  const view = useSaved ? {
-    verdictLabel: saved.verdictLabel || live.verdict.label,
-    gates: saved.gates || live.gates,
-    graduation: saved.graduation || live.graduation,
-    sections: saved.sections || live.sections,
-    reasons: Array.isArray(saved.reasons) && saved.reasons.length ? saved.reasons : live.reasons
-  } : {
-    verdictLabel: live.verdict.label,
-    gates: live.gates,
-    graduation: live.graduation,
-    sections: live.sections,
-    reasons: live.reasons
+  const canonical = ResultEngine.resultView(student, term, { withLive: true });
+  const live = canonical.live;
+  const saved = canonical.saved || {};
+  const status = canonical.status;
+  const useSaved = canonical.useSaved;
+  const period = canonical.period || live.period || {};
+  const limits = canonical.view.limits;
+  const view = {
+    verdictLabel: canonical.view.verdictLabel,
+    gates: canonical.view.gates,
+    graduation: canonical.view.graduation,
+    sections: canonical.view.sections,
+    reasons: canonical.view.reasons
   };
   const fmt = value => (value === null || value === undefined || Number.isNaN(Number(value)))
     ? '—'
@@ -669,7 +658,7 @@ function buildResultStatementHtml(student, termId, index, total, rankCache = new
       </div>
       ${ranks.length ? `<div class="print-meta"><span><strong>ترتيب حالي مستقل عن الاعتماد:</strong> ${RankingEngine.reportScope()}<br>${ranks.join(' • ')}</span></div>` : ''}
       ${resultSectionsPrintHtml(view.sections || {}, limits, fmt, { gates: view.gates, graduation: view.graduation })}
-      ${view.reasons.length ? `<div class="print-meta"><span><strong>موقف الدارس الحالي بسبب:</strong> ${Helpers.escapeHtml(view.reasons.join(' • '))}</span></div>` : ''}
+      ${(useSaved || view.reasons.length) ? `<div class="print-meta"><span><strong>موقف الدارس الحالي بسبب:</strong> ${view.reasons.length ? Helpers.escapeHtml(view.reasons.join(' • ')) : '—'}</span></div>` : ''}
       <div class="print-meta"><span><strong>حدود النجاح المستخدمة:</strong> ${Helpers.escapeHtml(ResultEngine.limitsSummary({ limits }))}</span></div>
       ${useSaved ? '<div class="print-meta"><span><strong>المصدر:</strong> النتيجة المعتمدة المحفوظة في ملف الدارس</span></div>' : ''}
       <div class="print-meta"><span><strong>الاحتساب:</strong> ${Helpers.escapeHtml(saved.computedBy || '—')}${saved.computedByRoleLabel ? ` (${Helpers.escapeHtml(saved.computedByRoleLabel)})` : ''} — ${Helpers.escapeHtml(Helpers.formatDateTime(saved.computedAt) || '—')}</span><span><strong>الاعتماد:</strong> ${Helpers.escapeHtml(saved.approvedBy || '—')}${saved.approvedByRoleLabel ? ` (${Helpers.escapeHtml(saved.approvedByRoleLabel)})` : ''} — ${Helpers.escapeHtml(Helpers.formatDateTime(saved.approvedAt) || '—')}</span></div>

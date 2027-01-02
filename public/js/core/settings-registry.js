@@ -2,10 +2,97 @@
    key · type · default · scope · owner · editableBy · impact · approvalRequired · version · kind
    scope: global أو term. owner: الوحدة الوحيدة التي تكتب المفتاح.
    kind: policy (تحكم نتيجة) أو config (إعداد) أو computed (مشتقة) أو structure (هيكل). */
+/* حدود البيانات (INV-07): الترم المكرر لا يدخل التقويم، والدفعة المشتقة تُحسب
+   من التقويم ولا تُحفظ كسجل. نفس القاعدة عند القراءة (تنظيف) وعند الكتابة (رفض). */
+const _termRowText = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+function _termRowIdentity(row) {
+  const year = _termRowText(row && row.academicYear);
+  const book = _termRowText(row && row.studyBook);
+  const label = _termRowText(row && row.termLabel);
+  return (year || book || label) ? `${year}|${book}|${label}` : '';
+}
+function validateTermCatalog(value) {
+  if (!Array.isArray(value)) return { ok: false, message: 'termCatalog يجب أن يكون قائمة' };
+  const ids = new Set();
+  const identities = new Set();
+  for (const row of value) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return { ok: false, message: 'دليل الترمات يحوي سطرًا غير صالح.' };
+    const id = _termRowText(row.id);
+    if (id && ids.has(id)) return { ok: false, message: `الترم مكرر في التقويم: ${row.termLabel || id} (${id})` };
+    if (id) ids.add(id);
+    const identity = _termRowIdentity(row);
+    if (identity && identities.has(identity)) {
+      return { ok: false, message: `هذا الكتاب وهذا الترم مسجّلان بالفعل في التقويم: ${_termRowText(row.termLabel)} — ${_termRowText(row.studyBook)}` };
+    }
+    if (identity) identities.add(identity);
+  }
+  return { ok: true };
+}
+function validateAcademicStructure(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, message: 'academicStructure يجب أن يكون كائناً' };
+  if (!Array.isArray(value.batches)) return { ok: true };
+  for (const batch of value.batches) {
+    if (!batch || typeof batch !== 'object' || Array.isArray(batch)) return { ok: false, message: 'الدفعات في الهيكل الأكاديمي تحوي سطرًا غير صالح.' };
+    if (batch.derived === true) return { ok: false, message: 'الدفعة المشتقة تُحسب من التقويم ولا تُحفظ كسجل (INV-07).' };
+  }
+  return { ok: true };
+}
+/* تنظيف بيانات قديمة عند القراءة: يُسقط الترم المكرر والدفعة المشتقة المحفوظة،
+   ويُبقي أول سطر صالح. لا يكتب شيئًا على الخادم. */
+function sanitizeSettings(settings) {
+  const source = settings || {};
+  const out = { ...source };
+  const removed = { terms: 0, batches: 0 };
+  if (Array.isArray(source.termCatalog)) {
+    /* عند التكرار يبقى الأسبق تاريخًا (D-17: التاريخ هو المرجع) */
+    const startOf = row => _termRowText(row && row.startDate) || '9999-12-31';
+    const chosen = [];
+    const byId = new Map();
+    const byIdentity = new Map();
+    source.termCatalog.forEach(row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) { removed.terms += 1; return; }
+      const id = _termRowText(row.id);
+      const identity = _termRowIdentity(row);
+      const slot = (id && byId.has(id)) ? byId.get(id)
+        : (identity && byIdentity.has(identity)) ? byIdentity.get(identity) : -1;
+      if (slot === -1) {
+        const at = chosen.length;
+        chosen.push(row);
+        if (id) byId.set(id, at);
+        if (identity) byIdentity.set(identity, at);
+        return;
+      }
+      removed.terms += 1;
+      const previous = chosen[slot];
+      if (startOf(row) < startOf(previous)) {
+        chosen[slot] = row;
+        const oldId = _termRowText(previous.id);
+        const oldIdentity = _termRowIdentity(previous);
+        if (oldId && oldId !== id) byId.delete(oldId);
+        if (oldIdentity && oldIdentity !== identity) byIdentity.delete(oldIdentity);
+        if (id) byId.set(id, slot);
+        if (identity) byIdentity.set(identity, slot);
+      }
+    });
+    out.termCatalog = chosen;
+  }
+  const structure = source.academicStructure;
+  if (structure && typeof structure === 'object' && Array.isArray(structure.batches)) {
+    const batches = structure.batches.filter(batch => {
+      if (batch && typeof batch === 'object' && !Array.isArray(batch) && batch.derived !== true) return true;
+      removed.batches += 1;
+      return false;
+    });
+    if (removed.batches) out.academicStructure = { ...structure, batches };
+  }
+  return { settings: out, removed };
+}
+
 const SETTINGS_REGISTRY = [
   { key: 'settingsVersion', label: 'إصدار الإعدادات', type: 'string', default: '1.0', scope: 'global', owner: 'settings-store', editableBy: ['system'], impact: ['سجل التدقيق'], affects: [], approvalRequired: false, version: '1.0', kind: 'computed' },
   { key: 'settingsUpdatedAt', label: 'تاريخ آخر تحديث', type: 'string', default: '', scope: 'global', owner: 'settings-store', editableBy: ['system'], impact: ['مركز الإعدادات'], affects: [], approvalRequired: false, version: '1.0', kind: 'computed' },
   { key: 'centerName', label: 'اسم المركز / الخدمة', type: 'string', default: 'نظام خدمة إعداد الخدام', scope: 'global', owner: 'admin.js:saveGeneralSettings', editableBy: ['priest', 'service_manager'], impact: ['الترويسة', 'التقارير المطبوعة'], affects: [], approvalRequired: false, version: '1.0', kind: 'config' },
+  { key: 'slogan', label: 'شعار الخدمة', type: 'string', default: '', scope: 'global', owner: 'admin.js:saveGeneralSettings', editableBy: ['priest', 'service_manager'], impact: ['الترويسة', 'التقارير المطبوعة'], affects: [], approvalRequired: false, version: '1.0', kind: 'config' },
   { key: 'termStart', label: 'بداية الترم (عام)', type: 'date', default: '', scope: 'global', owner: 'admin.js:saveGeneralSettings', editableBy: ['priest', 'service_manager'], impact: ['تقويم الترم'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'config' },
   { key: 'termEnd', label: 'نهاية الترم (عام)', type: 'date', default: '', scope: 'global', owner: 'admin.js:saveGeneralSettings', editableBy: ['priest', 'service_manager'], impact: ['تقويم الترم'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'config' },
   { key: 'totalWeeks', label: 'إجمالي الأسابيع', type: 'number', default: 15, scope: 'term', owner: 'services/term-settings.service.js:saveDraft', editableBy: ['priest', 'service_manager'], impact: ['الحضور', 'أعمال السنة', 'تقويم الترم'], affects: ['students', 'servants'], studentSignal: true, approvalRequired: true, version: '1.0', kind: 'policy', min: 1, max: 60 },
@@ -13,7 +100,7 @@ const SETTINGS_REGISTRY = [
   { key: 'totalLectures', label: 'إجمالي المحاضرات', type: 'number', default: 0, scope: 'term', owner: 'services/term-settings.service.js:saveDraft', editableBy: ['priest', 'service_manager'], impact: ['حساب نسبة الحضور'], affects: ['students', 'servants'], studentSignal: true, approvalRequired: true, version: '1.0', kind: 'policy', min: 0, max: 600 },
   { key: 'totalEvaluations', label: 'إجمالي التقييمات', type: 'number', default: 10, scope: 'term', owner: 'admin.js:saveCourseworkWeights', editableBy: ['priest', 'service_manager'], impact: ['أعمال السنة', 'ملف الأداء الشامل'], affects: ['students', 'servants'], studentSignal: true, approvalRequired: true, version: '1.0', kind: 'policy', min: 0, max: 200 },
   { key: 'activeTermId', label: 'الترم النشط', type: 'string', default: '', scope: 'global', owner: 'services/settings-draft.service.js:approve', editableBy: ['priest', 'service_manager'], impact: ['كافة الشاشات التشغيلية', 'التقارير'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'config' },
-  { key: 'termCatalog', label: 'دليل الترمات', type: 'array', default: [], scope: 'global', owner: 'services/settings-draft.service.js:approve', editableBy: ['priest', 'service_manager'], impact: ['الترم والجدول', 'أرشيف النتائج'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'structure' },
+  { key: 'termCatalog', label: 'دليل الترمات', type: 'array', default: [], scope: 'global', owner: 'services/settings-draft.service.js:approve', editableBy: ['priest', 'service_manager'], impact: ['الترم والجدول', 'أرشيف النتائج'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'structure', validation: validateTermCatalog },
   /* محاضرات الأسبوع: إعداد لكل ترم، وافتراضيه درسان. الأسابيع المستثناة تواريخ
      أيام خدمة لا تُحتسب، فتُخصم من الأسابيع ومن الأسبوع الحالي. */
   { key: 'lecturesPerWeek', label: 'المحاضرات في الأسبوع', type: 'number', default: 2, scope: 'term', owner: 'services/term-settings.service.js:normalizeValues', editableBy: ['priest', 'service_manager'], impact: ['إجمالي المحاضرات', 'نسبة الحضور'], affects: ['students', 'servants'], studentSignal: true, approvalRequired: true, version: '1.0', kind: 'policy', min: 1, max: 7 },
@@ -34,10 +121,11 @@ const SETTINGS_REGISTRY = [
   { key: 'attendancePolicy', label: 'سياسة الحضور (إرث سابق)', type: 'object', default: {}, scope: 'global', owner: 'admin.js:saveAttendancePolicy', editableBy: ['system'], impact: ['الترمات السابقة فقط'], affects: [], approvalRequired: false, version: '1.0', kind: 'computed' },
   { key: 'termSnapshots', label: 'لقطات الترمات المجمدة', type: 'object', default: {}, scope: 'global', owner: 'settings-store', editableBy: ['system'], impact: ['نتائج الترمات السابقة'], affects: [], approvalRequired: false, version: '1.0', kind: 'computed' },
   { key: 'termSnapshotHistory', label: 'سجل لقطات الترمات', type: 'object', default: {}, scope: 'global', owner: 'settings-store', editableBy: ['system'], impact: ['التدقيق والمراجعة'], affects: [], approvalRequired: false, version: '1.0', kind: 'computed' },
+  { key: 'termClosures', label: 'سجل إغلاق الترمات', type: 'object', default: {}, scope: 'global', owner: 'settings-store', editableBy: ['system'], impact: ['إغلاق الترمات', 'التدقيق والمراجعة'], affects: [], approvalRequired: false, version: '1.0', kind: 'computed' },
   { key: 'reportTemplates', label: 'قوالب التقارير', type: 'array', default: [], scope: 'global', owner: 'reports-center.js:reportsConfirmSaveTemplate', editableBy: ['priest', 'service_manager'], impact: ['مركز التقارير'], affects: ['servants'], approvalRequired: false, version: '1.0', kind: 'config' },
   { key: 'runtimeControls', label: 'ضوابط التشغيل والصيانة', type: 'object', default: {}, scope: 'global', owner: 'developer-panel.js', editableBy: ['developer'], impact: ['تشغيل النظام العام', 'وضع الصيانة'], affects: ['servants'], approvalRequired: false, version: '1.0', kind: 'config' },
   { key: 'serviceInfo', label: 'بيانات الخدمة والكنيسة', type: 'object', default: {}, scope: 'global', owner: 'settings-service-unit.js:saveServiceInfo', editableBy: ['priest', 'service_manager'], impact: ['الترويسة', 'التقارير المطبوعة', 'يوم الخدمة'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'config' },
-  { key: 'academicStructure', label: 'الهيكل الأكاديمي', type: 'object', default: {}, scope: 'global', owner: 'settings-service-unit.js:saveStructure', editableBy: ['priest', 'service_manager'], impact: ['الدفعات والمجموعات', 'الدارسون'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'structure' },
+  { key: 'academicStructure', label: 'الهيكل الأكاديمي', type: 'object', default: {}, scope: 'global', owner: 'settings-service-unit.js:saveStructure', editableBy: ['priest', 'service_manager'], impact: ['الدفعات والمجموعات', 'الدارسون'], affects: ['students', 'servants'], approvalRequired: false, version: '1.0', kind: 'structure', validation: validateAcademicStructure },
   /* مفتاحان قديمان ما زالا مكتوبين في الإعدادات المحفوظة: يُعرَّفان صراحةً بدل أن
      تمرّا مجهولين على بوابة الكتابة. */
   /* إعدادات كانت تُكتب وتُقرأ بلا تعريف: تُسجَّل الآن، فالبوابة تعرف نوعها ومن يعدّلها. */
@@ -76,19 +164,77 @@ const SettingsRegistry = (() => {
     return Boolean(entry && entry.studentSignal === true);
   }
 
+  const PROTECTED_POLICY_KEYS = ['successPolicy', 'spiritualPolicy', 'delayPolicy', 'gradingWeights'];
+  const TECHNICAL_KEYS = ['runtimeControls', 'settingsVersion', 'settingsUpdatedAt', 'systemMeta',
+    'systemDiagnostics', 'diagnostics', 'backupStatus', 'lastBackup', 'lastBackupAt', 'backupMeta'];
+  const isProtectedPolicy = key => PROTECTED_POLICY_KEYS.includes(String(key || ''));
+  const isTechnicalKey = key => TECHNICAL_KEYS.includes(String(key || ''));
+  function roleOf(user) {
+    return String(user?.data?.role || user?.role || '').toLowerCase();
+  }
+  function dataOf(user) { return (user && user.data) || user || {}; }
+  function isDev(user) {
+    if (!user) return false;
+    try {
+      if (typeof Helpers !== 'undefined' && typeof Helpers.isDeveloper === 'function' && Helpers.isDeveloper(user)) return true;
+    } catch (_) {}
+    const role = roleOf(user);
+    return role === 'dev' || role === 'developer';
+  }
+  function isPriest(user) {
+    if (!user || isDev(user)) return false;
+    const role = roleOf(user);
+    if (role === 'priest') return true;
+    return typeof Helpers !== 'undefined' && typeof Helpers.isFatherPriest === 'function' && Helpers.isFatherPriest(dataOf(user));
+  }
+  function isManager(user) {
+    if (!user || isDev(user) || isPriest(user)) return false;
+    return roleOf(user) === 'service_manager';
+  }
+  function assistantDelegated(user) {
+    if (roleOf(user) !== 'assistant_service_manager') return false;
+    const data = dataOf(user);
+    const assignments = Array.isArray(data.authorizationAssignments) ? data.authorizationAssignments
+      : (Array.isArray(data.assignments) ? data.assignments : []);
+    return assignments.some(a => a && a.active !== false
+      && a.dutyKey === 'assistant_service_manager'
+      && a.grants?.system?.manageSettings === true);
+  }
+  function isAssistant(user) { return !isDev(user) && roleOf(user) === 'assistant_service_manager'; }
+
+  /* D2: الكتابة المباشرة على الإعدادات:
+     - المطوّر: تقني فقط ضمن قائمة سماح
+     - الكاهن: وفق السجل
+     - أمين الخدمة: وفق السجل، ولا يكتب السياسات المحمية مباشرة
+     - الأمين المساعد: بالتفويض فقط (مسودة لا كتابة مباشرة)
+     - أدمن المنصة القديم: ممنوع */
   function canEdit(key, user) {
     const entry = get(key);
     if (!entry) return false;
     const allowed = Array.isArray(entry.editableBy) ? entry.editableBy : [];
     if (allowed.includes('system')) return false;
     if (!user) return false;
-    const isDev = typeof Helpers !== 'undefined' && typeof Helpers.isDeveloper === 'function' ? Helpers.isDeveloper(user) : false;
-    if (isDev) return true;
-    const isPriest = typeof Helpers !== 'undefined' && typeof Helpers.isFatherPriest === 'function' ? Helpers.isFatherPriest(user.data) : user.role === 'priest';
-    if (isPriest && allowed.includes('priest')) return true;
-    const isMgr = typeof Helpers !== 'undefined' && typeof Helpers.isServiceManager === 'function' ? Helpers.isServiceManager(user.data) : user.role === 'service_manager';
-    if (isMgr && allowed.includes('service_manager')) return true;
-    return allowed.includes(user.role);
+    if (isDev(user)) return isTechnicalKey(key) && allowed.includes('developer');
+    if (isPriest(user)) return allowed.includes('priest');
+    if (isManager(user)) return allowed.includes('service_manager') && !isProtectedPolicy(key);
+    if (isAssistant(user)) return false;
+    return false;
+  }
+
+  /* مسار المسودة/طلب الاعتماد: أمين الخدمة والأمين المساعد المفوض والكاهن */
+  function canProposeKey(key, user) {
+    const entry = get(key);
+    if (!entry) return false;
+    const allowed = Array.isArray(entry.editableBy) ? entry.editableBy : [];
+    if (allowed.includes('system')) return false;
+    if (!user || isDev(user)) return false;
+    const role = roleOf(user);
+    if (role === 'admin' || role === 'platform_admin' || role === 'platformadmin') return false;
+    if (isTechnicalKey(key)) return false;
+    if (isPriest(user)) return allowed.includes('priest') || isProtectedPolicy(key) || allowed.includes('service_manager');
+    if (isManager(user)) return allowed.includes('service_manager') || isProtectedPolicy(key);
+    if (isAssistant(user)) return assistantDelegated(user) && (allowed.includes('service_manager') || isProtectedPolicy(key));
+    return false;
   }
 
   function previewImpact(patch, currentSettings) {
@@ -151,5 +297,5 @@ const SettingsRegistry = (() => {
     return out;
   }
 
-  return { get, keys, entries, defaults, normalize, validate, canEdit, affectsOf, studentSignalFor, previewImpact, termScopedKeys, all: SETTINGS_REGISTRY };
+  return { get, keys, entries, defaults, normalize, validate, validateTermCatalog, validateAcademicStructure, sanitize: sanitizeSettings, canEdit, canProposeKey, isProtectedPolicy, isTechnicalKey, PROTECTED_POLICY_KEYS, TECHNICAL_KEYS, affectsOf, studentSignalFor, previewImpact, termScopedKeys, all: SETTINGS_REGISTRY };
 })();

@@ -95,13 +95,27 @@ test('the amin cannot approve again, and nothing can be approved twice', async (
   await assert.rejects(() => engine.markApproved(student, 'T1', priest, {}), /معتمدة بالفعل/);
 });
 
-test('the priest approving a result that was never approved preliminarily finalises it in one step', async () => {
-  const { engine, student, changeRecords } = boot();
+test('the priest may not finalise an unreviewed result directly; review then finalisation is required', async () => {
+  const { engine, student, changeRecords, mirrorWrites } = boot();
+  await assert.rejects(
+    () => engine.markApproved(student, 'T1', priest, {}),
+    error => error.code === 'NOT_REVIEWED' && /NOT_REVIEWED/.test(error.message)
+  );
+  assert.equal(student.academicTerms[0].resultStatus, 'under_review', 'النتيجة لم تتغير بعد الرفض');
+  assert.equal(mirrorWrites.length, 0, 'لا كتابة على المرآة عند الرفض');
+
+  const reviewed = await engine.markReviewed(student, 'T1', priest, { reason: 'رُوجعت السجلات' });
+  assert.equal(reviewed.resultStatus, 'pending_approval');
+  assert.equal(reviewed.resultState, 'PENDING_APPROVAL');
+  assert.equal(reviewed.awaitingFinalApproval, true);
+  assert.ok(!reviewed.approvedAt, 'المراجعة ليست اعتمادًا نهائيًا');
+
   const record = await engine.markApproved(student, 'T1', priest, {});
   assert.equal(record.resultStatus, 'approved');
+  assert.equal(record.resultState, 'APPROVED');
   assert.equal(record.approvedBy, 'الأب الكاهن');
-  assert.equal(changeRecords.length, 1);
-  assert.ok(String(changeRecords[0].payload.reason).includes('النهائي'));
+  assert.equal(changeRecords.length, 2, 'سجل مراجعة ثم سجل اعتماد نهائي');
+  assert.ok(String(changeRecords[1].payload.reason).includes('النهائي'));
 });
 
 /* إعادة احتساب على نتيجة معتمدة مبدئيًا: لا تسقط من طابور الأب بصمت. */

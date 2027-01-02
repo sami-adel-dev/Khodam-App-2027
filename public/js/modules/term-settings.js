@@ -24,6 +24,11 @@ const TermSettingsUI = (() => {
         : status === 'scheduled' ? 'badge-info'
         : status === 'locked' ? 'badge-danger'
         : 'badge-info';
+      /* شارة الحالة من النموذج الموحد: نص وأيقونة وaria، واللون مساند فقط */
+      const fallbackBadge = `<span class="badge ${badge}">${esc(TermSettings.statusLabel(termId))}</span>`;
+      const stateBadge = (typeof UI !== 'undefined' && typeof UI.termStateBadge === 'function')
+        ? UI.termStateBadge(termId, fallbackBadge)
+        : fallbackBadge;
       const locked = TermSettings.isLocked(termId);
       const actions = locked
         ? `${(current || draft) ? `<button class="btn btn-outline btn-sm" onclick="TermSettingsUI.openView('${esc(termId)}')">👁️ عرض</button>` : ''}${mayEdit ? ` <button class="btn btn-outline btn-sm" onclick="TermSettingsUI.requestChange('${esc(termId)}')">✉️ طلب تعديل</button>` : ''}<br><small>مقفلة: بدأ الترم — التعديل يمر بطلب اعتماد إلى الأب الكاهن.</small>`
@@ -34,7 +39,7 @@ const TermSettingsUI = (() => {
         <td data-label="الكتاب">${esc(term.studyBook || '—')}</td>
         <td data-label="الترم">${esc(term.termLabel || term.term || '—')}</td>
         <td data-label="البداية">${esc(term.startDate || '—')}</td>
-        <td data-label="الحالة"><span class="badge ${badge}">${esc(TermSettings.statusLabel(termId))}</span>${current ? `<br><small>الإصدار ${esc(current.version)} • ${esc(current.approvedByName || '')}</small>` : ''}</td>
+        <td data-label="الحالة">${stateBadge}${current ? `<br><small>الإصدار ${esc(current.version)} • ${esc(current.approvedByName || '')}</small>` : ''}</td>
         <td data-label="الإصدارات"><small>${esc(versions || '—')}</small></td>
         <td data-label="الإجراءات"><div class="table-actions">${actions}</div>${mayApprove && locked ? '<div class="mt-1"><span class="badge badge-info">التعديل أثناء الترم بطلب اعتماد</span></div>' : ''}</td>
       </tr>`;
@@ -117,13 +122,20 @@ const TermSettingsUI = (() => {
     const head = previous
       ? `مقارنة بالإصدار ${esc(previous.version)} المعتمد${previous.approvedAt ? ` في ${esc(String(previous.approvedAt).slice(0, 10))}` : ''} — ${changedCount} حقل تغيّر`
       : 'أول إصدار لهذا الترم: لا يوجد إصدار معتمد سابق للمقارنة';
-    const body = rows.map(row => `
+    const body = rows.map(row => {
+      /* مصدر الحقل يظهر معه: المحسوبة (الأسابيع والمحاضرات) تُعلَم أنها لا تُحرَّر */
+      const srcDesc = typeof ValueState !== 'undefined' ? ValueState.termFieldSource(row.key) : null;
+      const srcBadge = (srcDesc && srcDesc.code === 'computed' && typeof UI !== 'undefined' && typeof UI.valueBadge === 'function')
+        ? ' ' + UI.valueBadge({ source: srcDesc })
+        : '';
+      return `
       <tr${row.changed ? ' style="background:#fff7e0"' : ''}>
-        <td data-label="الحقل">${esc(row.label)}</td>
+        <td data-label="الحقل">${esc(row.label)}${srcBadge}</td>
         <td data-label="القيمة">${row.changed
           ? `<span class="text-muted">${renderValue(row.from)}</span> ← <strong>${renderValue(row.to)}</strong>`
           : renderValue(row.to)}</td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
     const content = `
       <h3 style="margin-top:0">عرض إعدادات ترم ${esc(term.termLabel || record.termLabel || '')} — ${esc(term.studyBook || record.studyBook || '')}</h3>
       <div class="gold-line"></div>

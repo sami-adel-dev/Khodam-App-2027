@@ -34,8 +34,9 @@ const check = (ctx, studentId) => JSON.parse(vm.runInContext(
 
 const base = { resultStatus: 'under_review', verdictKey: 'passed', sections: { spiritual: { pendingMonths: [] }, exams: { subjects: [] } } };
 
-test('a computed record with a clean gate is approvable, and carries the failed subjects', () => {
+test('a computed unreviewed record is approvable preliminarily and carries the failed subjects', () => {
   const ctx = boot({
+    finalApprover: false,
     staleness: {
       S1: { hasRecord: true, stale: false, saved: { ...base, sections: { spiritual: { pendingMonths: [] }, exams: { subjects: [
         { subject: 'bible', status: 'passed' }, { subject: 'coptic', status: 'failed' }
@@ -44,7 +45,18 @@ test('a computed record with a clean gate is approvable, and carries the failed 
   });
   const result = check(ctx, 'S1');
   assert.equal(result.ok, true);
+  assert.equal(result.finalStage, false);
+  assert.equal(result.resultState, 'NOT_REVIEWED');
   assert.deepEqual(result.carried, ['coptic'], 'المواد تحت الحد تُحمَّل كما في الاعتماد الفردي');
+});
+
+test('the final approver cannot approve an unreviewed result through the bulk gate', () => {
+  const ctx = boot({
+    staleness: { S1: { hasRecord: true, stale: false, saved: { ...base } } }
+  });
+  const result = check(ctx, 'S1');
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /NOT_REVIEWED/);
 });
 
 test('every gate the individual path refuses also refuses bulk', () => {

@@ -34,6 +34,7 @@ const UI = (() => {
     archive: '<rect x="4" y="4.5" width="16" height="4" rx="1"/><path d="M6 8.5V19h12V8.5"/><path d="M10 12.5h4"/>',
     restore: '<path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5"/><path d="M4 4.5v4h4"/>',
     approve: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+    review: '<circle cx="10.5" cy="10.5" r="6"/><path d="M20 20l-4-4"/><path d="M8 10.5l1.8 1.8 3.2-3.3"/>',
     reject: '<path d="M6.5 6.5l11 11"/><path d="M17.5 6.5l-11 11"/>',
     add: '<path d="M12 5v14"/><path d="M5 12h14"/>',
     history: '<path d="M5 5h14v14H5z"/><path d="M9 9h6"/><path d="M9 12.5h6"/><path d="M9 16h3"/>',
@@ -89,6 +90,48 @@ const UI = (() => {
       ? Helpers.getStudentStatusMeta(status)
       : [null, status || 'نشط', null];
     return chip({ label: meta[1], tone: STATUS_TONES[status] ?? '' });
+  }
+
+  /* حالة قيمة إعداد (التحسين 03): النص والأيقونة تحملان المعنى، واللون مساند فقط.
+     المصدر والحالة وصفان مستقلان يُعرضان معًا، وتوصيفهما من ValueState لا من الشاشة.
+     الشارة role=img باسم كامل: فقارئ الشاشة يسمع «الحالة: …» مرة واحدة، لا رمزًا وجهًا. */
+  function valueBadge({ source, state, title = '' }) {
+    const badge = state
+      ? `<span class="value-badge vs-${esc(state.tone || 'muted')}" role="img" aria-label="الحالة: ${esc(state.label)}${state.hint ? ` — ${esc(state.hint)}` : ''}"${title ? ` title="${esc(title)}"` : ''}><span aria-hidden="true">${esc(state.icon || '')} ${esc(state.label)}</span></span>`
+      : '';
+    const src = source
+      ? `<span class="value-src" role="img" aria-label="المصدر: ${esc(source.label)}${source.hint ? ` — ${esc(source.hint)}` : ''}"><span aria-hidden="true">${esc(source.icon || '')} ${esc(source.label)}</span></span>`
+      : '';
+    return [src, badge].filter(Boolean).join(' ');
+  }
+
+  /* شارة حالة ترم من النموذج الموحد. إن لم يكن النموذج محمّلًا (سياق اختبار معزول)
+     رُجع البديل كما هو، فلا تصنع الشاشة مصدرًا ثانيًا لنص الحالة. */
+  function termStateBadge(termId, fallback = '') {
+    const state = (typeof ValueState !== 'undefined' && typeof ValueState.stateOfTerm === 'function')
+      ? ValueState.stateOfTerm(termId) : null;
+    return state ? valueBadge({ state }) : fallback;
+  }
+
+  /* حقل قراءة فقط لقيمة محسوبة أو موروثة: القيمة ظاهرة، وسبب الحساب معها،
+     ولا يُبنى منه حقل إدخال في أي شاشة. */
+  function valueField({ label, value, source, state, reason = '', attrs = '' }) {
+    return `<div class="value-field"${attrs ? ` ${attrs}` : ''}>
+      <span class="vf-label">${esc(label)}</span>
+      <span class="vf-value">${esc(value)}</span>
+      ${valueBadge({ source, state })}
+      ${reason ? `<small class="vf-reason">${esc(reason)}</small>` : ''}
+    </div>`;
+  }
+
+  /* مفتاح حالات القيم: مطويّ افتراضيًا حتى لا يزدحم الرأس، وحالاته وترتيبها من ValueState */
+  function valueLegend(codes) {
+    const vs = typeof ValueState !== 'undefined' ? ValueState : null;
+    if (!vs) return '';
+    const wanted = Array.isArray(codes) && codes.length ? codes : vs.LEGEND_STATES;
+    const items = wanted.map(code => vs.STATES[code]).filter(Boolean).map(state =>
+      `<span class="value-badge vs-${esc(state.tone)}" role="img" aria-label="الحالة: ${esc(state.label)} — ${esc(state.hint)}"><span aria-hidden="true">${esc(state.icon)} ${esc(state.label)}</span></span>`).join('');
+    return items ? `<details class="value-legend-box"><summary>مفتاح حالات القيم</summary><div class="value-legend">${items}</div></details>` : '';
   }
 
   /* شريط أدوات: البحث في حبّة بيضاء، ثم المرشّحات، والباقي يمين الشريط. */
@@ -543,6 +586,10 @@ const UI = (() => {
     stats,
     chip,
     statusChip,
+    valueBadge,
+    termStateBadge,
+    valueField,
+    valueLegend,
     toolbar,
     searchField,
     filterChips,

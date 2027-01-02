@@ -119,7 +119,7 @@ if (typeof DateFmt !== 'undefined' && typeof DateFmt.watch === 'function') {
 
 Object.assign(window, {
   State, AppData, Helpers, GRADING_SYSTEM, TermPerformance, SessionTracker, renderApp, setTermPerformanceFilter, ChangeLog,
-  ResultEngine, SpiritualNoteEngine, computeStudentTermResult, approveStudentTermResult, confirmApproveTermResult, toggleApprovalCarried, printStudentResultStatement,
+  ResultEngine, SpiritualNoteEngine, computeStudentTermResult, approveStudentTermResult, confirmApproveTermResult, reviewStudentTermResult, confirmReviewStudentTermResult, toggleApprovalCarried, printStudentResultStatement,
   bulkComputeTermResults, bulkApproveTermResults, confirmBulkApproveTermResults, bulkPrintResultStatements, printResultStatements, printStudentsAcademicFiles,
   stampUntaggedRecords, previewUntaggedRecords, untaggedRecordCounts,
   handleLogin, switchLoginTab, closeModal, showToast, toggleSidebar, restorePreviousDatabase, flushDatabaseAuditMarker,

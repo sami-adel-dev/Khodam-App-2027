@@ -87,3 +87,36 @@ test('the app no longer makes account codes with Math.random', () => {
   assert.ok(!/Math\.random\s*\(/.test(generator), 'مولّد الكود لا يستدعي Math.random');
   assert.ok(/getRandomValues/.test(generator), 'ويستخدم crypto.getRandomValues');
 });
+
+test('ten thousand generated codes are unique, valid, and show no sequential pattern', () => {
+  const ctx = createContext();
+  const out = run(ctx, `(() => {
+    const taken = new Set();
+    const codes = [];
+    for (let i = 0; i < 10000; i += 1) {
+      const code = CodeGenerator.generateUniqueCode('S', taken);
+      taken.add(code);
+      codes.push(code);
+    }
+    const sequential = codes.filter((code, index) => {
+      if (index === 0) return false;
+      const prev = codes[index - 1];
+      const sameLetters = code[1] === prev[1] && code[4] === prev[4] && code[5] === prev[5];
+      const nextDigits = Number(code.slice(2, 4)) === Number(prev.slice(2, 4)) + 1
+        && Number(code.slice(6, 8)) === Number(prev.slice(6, 8)) + 1;
+      return sameLetters && nextDigits;
+    });
+    return {
+      count: codes.length,
+      unique: new Set(codes).size,
+      invalid: codes.filter(code => !CodeGenerator.isValidStudentCode(code)).length,
+      sequential: sequential.length,
+      firstLetters: new Set(codes.map(code => code[1])).size
+    };
+  })()`);
+  assert.equal(out.count, 10000);
+  assert.equal(out.unique, 10000, 'عشرة آلاف كود فريد بلا تكرار');
+  assert.equal(out.invalid, 0, 'كلها تطابق نمط الكود');
+  assert.equal(out.sequential, 0, 'لا نمط متسلسل بين الأكواد');
+  assert.ok(out.firstLetters >= 20, 'الحروف موزعة لا ثابتة');
+});

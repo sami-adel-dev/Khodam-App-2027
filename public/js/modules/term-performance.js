@@ -319,6 +319,7 @@ const TermPerformance = {
       return { key: 'graduated', label: '🎓 متخرج', color: '#795548' };
     }
     if (result.resultStatus === 'correction_requested') return { key: 'correction', label: '✏️ بها طلب تصحيح', color: '#f57c00' };
+    if (result.resultStatus === 'rejected') return { key: 'rejected', label: '❌ مرفوضة', color: '#c62828' };
     if (result.resultStatus === 'pending_approval') return { key: 'pending', label: '⏳ تحت الاعتماد', color: '#1976d2' };
     if (result.resultStatus === 'under_review') return { key: 'review', label: '🔎 تحت المراجعة', color: '#6a1b9a' };
     if (result.resultStatus === 'approved') {
@@ -694,6 +695,18 @@ async function loadOwnApprovedExamRank(termId) {
   } catch (error) { if (target.isConnected) target.textContent = 'لم يمكن التحقق من ترتيبك المنشور الآن.'; }
 }
 
+function resultSodIdentity(user, saved = {}) {
+  const actor = (user && user.data) || user || {};
+  const uid = String(actor.uid || actor.id || '');
+  const preparedId = String(saved.preparedById || saved.computedById || '');
+  const reviewedId = String(saved.reviewedById || saved.preliminaryApprovedById || '');
+  return {
+    uid, preparedId, reviewedId,
+    canReview: Boolean(uid) && uid !== preparedId,
+    canFinal: Boolean(uid) && uid !== preparedId && uid !== reviewedId
+  };
+}
+
 function renderTermResultCard(student, termId) {
   const user = (typeof State !== 'undefined' && State.currentUser) ? State.currentUser : {};
   const isStudent = user.type === 'student';
@@ -703,24 +716,11 @@ function renderTermResultCard(student, termId) {
     return `<div class="card"><div class="card-title">🏁 نتيجة الترم</div><div class="gold-line"></div><div class="info-msg">لم تُعتمد نتيجة هذا الترم بعد. تظهر النتيجة للدارس بعد اعتمادها.</div></div>`;
   }
   if (typeof ResultEngine === 'undefined') return '';
-  const live = ResultEngine.evaluate(student, termId);
+  const canonical = ResultEngine.resultView(student, termId, { withLive: true });
+  const live = canonical.live;
   const ranks = isStudent ? [] : RankingEngine.academicRankLines(student, termId);
-  const useSaved = status === 'approved' && Array.isArray(saved.subjects) && saved.subjects.length > 0;
-  const view = useSaved ? {
-    verdictLabel: saved.verdictLabel || live.verdict.label,
-    verdictKey: saved.verdictKey || live.verdict.key,
-    gates: saved.gates || null,
-    limits: saved.limits || live.limits,
-    sections: saved.sections || live.sections,
-    reasons: Array.isArray(saved.reasons) && saved.reasons.length ? saved.reasons : live.reasons
-  } : {
-    verdictLabel: live.verdict.label,
-    verdictKey: live.verdict.key,
-    gates: live.gates,
-    limits: live.limits,
-    sections: live.sections,
-    reasons: live.reasons
-  };
+  const useSaved = canonical.useSaved;
+  const view = canonical.view;
   const fmt = value => (value === null || value === undefined || Number.isNaN(Number(value)))
     ? '—'
     : Number(value).toLocaleString('en-US', { maximumFractionDigits: 1 });
@@ -859,14 +859,32 @@ function renderTermResultCard(student, termId) {
   if (!isStudent && ResultEngine.canCompute(user)) {
     actions.push(`<button class="btn btn-outline btn-sm" onclick="computeStudentTermResult('${Helpers.escapeHtml(student.id)}',${Helpers.escapeHtml(JSON.stringify(termId))})">${useSaved ? '🔄 إعادة الاحتساب' : '💾 احتساب وحفظ'}</button>`);
   }
+  const identity = resultSodIdentity(user, saved || {});
   if (!isStudent && ResultEngine.canApprove(user) && status !== 'approved') {
-    const isFinal = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(user.data || user);
-    const waitingForPriest = status === 'pending_approval' && !isFinal;
-    actions.push(waitingForPriest
-      ? `<span class="badge badge-info" title="اعتمدها الأمين مبدئيًا، وتنتظر اعتماد الأب الكاهن">⏳ تحت الاعتماد — تنتظر الأب</span>`
-      : (view.verdictKey === 'pending'
-        ? `<button class="btn btn-outline btn-sm" disabled title="الاعتماد موقوف حتى استكمال التسجيل أو تأكيد الشهور">⏳ الاعتماد موقوف — ${fmt((spi.pendingMonths || []).length)} شهر بلا تسجيل</button>`
-        : `<button class="btn btn-gold btn-sm" onclick="approveStudentTermResult('${Helpers.escapeHtml(student.id)}',${Helpers.escapeHtml(JSON.stringify(termId))})">${status === 'pending_approval' || isFinal ? '✅ الاعتماد النهائي' : '✅ اعتماد مبدئي (يُرفع للأب)'}</button>`));
+    const isFinal = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(user.data || user, saved || null);
+    const resultState = typeof ResultEngine.resultStateOf === 'function' ? ResultEngine.resultStateOf(saved) : status;
+    const hasResult = Boolean(saved && status && status !== 'not_created');
+    if (hasResult && resultState === 'NOT_REVIEWED') {
+      if (!identity.canReview) {
+        actions.push(`<span class="badge badge-warning" title="فصل المهام: المحضّر لا يراجع النتيجة نفسها">🔒 المحضّر لا يراجع نتيجته</span>`);
+      } else if (view.verdictKey === 'pending') {
+        actions.push(`<button class="btn btn-outline btn-sm" disabled title="المراجعة موقوفة حتى استكمال التسجيل أو تأكيد الشهور">🔎 مراجعة</button>`);
+      } else {
+        actions.push(`<button class="btn btn-outline btn-sm" onclick="reviewStudentTermResult('${Helpers.escapeHtml(student.id)}',${Helpers.escapeHtml(JSON.stringify(termId))})">🔎 مراجعة ورفع للاعتماد</button>`);
+      }
+    } else if (hasResult && resultState === 'PENDING_APPROVAL') {
+      if (isFinal) {
+        if (!identity.canFinal) {
+          actions.push(`<span class="badge badge-warning" title="فصل المهام: المعتمد النهائي يجب أن يختلف عن المحضّر والمراجع">🔒 الاعتماد النهائي يلزمه معتمد مستقل</span>`);
+        } else if (view.verdictKey === 'pending') {
+          actions.push(`<button class="btn btn-outline btn-sm" disabled title="الاعتماد موقوف حتى استكمال التسجيل أو تأكيد الشهور">⏳ الاعتماد موقوف — ${fmt((spi.pendingMonths || []).length)} شهر بلا تسجيل</button>`);
+        } else {
+          actions.push(`<button class="btn btn-gold btn-sm" onclick="approveStudentTermResult('${Helpers.escapeHtml(student.id)}',${Helpers.escapeHtml(JSON.stringify(termId))})">✅ الاعتماد النهائي</button>`);
+        }
+      } else {
+        actions.push(`<span class="badge badge-info" title="رُفعت للاعتماد وتنتظر المعتمد النهائي">⏳ تحت الاعتماد — تنتظر المعتمد النهائي</span>`);
+      }
+    }
   }
   actions.push(`<button class="btn btn-outline btn-sm" onclick="printStudentResultStatement('${Helpers.escapeHtml(student.id)}',${Helpers.escapeHtml(JSON.stringify(termId))})">🖨️ بيان النتيجة</button>`);
   const reasons = (view.reasons || []).length
@@ -955,7 +973,23 @@ function approveStudentTermResult(studentId, termId) {
   const state = ResultEngine.staleness(student, term);
   if (!state.hasRecord) return showToast('⚠️ لا توجد نتيجة محتسبة لهذا الترم — احتسبها أولًا', 'error');
   if (state.saved.resultStatus === 'approved') return showToast('النتيجة معتمدة بالفعل', 'warning');
-  const finalStage = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(user.data || user);
+  const finalStage = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(user.data || user, state.saved);
+  const resultState = typeof ResultEngine.resultStateOf === 'function' ? ResultEngine.resultStateOf(state.saved) : state.saved.resultStatus;
+  const identity = resultSodIdentity(user, state.saved);
+  if (finalStage && resultState === 'NOT_REVIEWED') {
+    return showToast('🔎 النتيجة غير مراجعة — استخدم زر «مراجعة» أولًا قبل الاعتماد النهائي', 'warning');
+  }
+  if (finalStage && resultState === 'PENDING_APPROVAL' && !identity.canFinal) {
+    return showToast('🔒 فصل المهام: المعتمد النهائي يجب أن يختلف عن المحضّر والمراجع', 'error');
+  }
+  if (!finalStage && !identity.canReview) {
+    return showToast('🔒 فصل المهام: المحضّر لا يراجع النتيجة نفسها — يلزم مراجع مستقل', 'error');
+  }
+  if (resultState === 'RETURNED' || resultState === 'REJECTED') {
+    return showToast(resultState === 'RETURNED'
+      ? '↩️ النتيجة مُرجعة للمراجعة — أعد احتسابها قبل الاعتماد'
+      : '⛔ النتيجة مرفوضة — أعد احتسابها قبل الاعتماد', 'warning');
+  }
   if (state.saved.resultStatus === 'pending_approval' && !finalStage) {
     return showToast('النتيجة معتمدة مبدئيًا وتنتظر اعتماد الأب الكاهن', 'warning');
   }
@@ -1008,7 +1042,27 @@ async function confirmApproveTermResult() {
   const state = ResultEngine.staleness(student, draft.termId);
   if (!state.hasRecord) return showToast('⚠️ لا توجد نتيجة محتسبة لهذا الترم — احتسبها أولًا', 'error');
   if (state.stale) return showToast('⚠️ السجلات تغيّرت بعد الاحتساب — أعد الاحتساب ثم اعتمد', 'error');
-  const finalStage = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(user.data || user);
+  const finalStage = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(user.data || user, state.saved);
+  const resultState = typeof ResultEngine.resultStateOf === 'function' ? ResultEngine.resultStateOf(state.saved) : state.saved.resultStatus;
+  const identity = resultSodIdentity(user, state.saved);
+  if (finalStage && resultState === 'NOT_REVIEWED') {
+    closeModal();
+    return showToast('🔎 النتيجة غير مراجعة — استخدم زر «مراجعة» أولًا قبل الاعتماد النهائي', 'warning');
+  }
+  if (finalStage && resultState === 'PENDING_APPROVAL' && !identity.canFinal) {
+    closeModal();
+    return showToast('🔒 فصل المهام: المعتمد النهائي يجب أن يختلف عن المحضّر والمراجع', 'error');
+  }
+  if (!finalStage && !identity.canReview) {
+    closeModal();
+    return showToast('🔒 فصل المهام: المحضّر لا يراجع النتيجة نفسها — يلزم مراجع مستقل', 'error');
+  }
+  if (resultState === 'RETURNED' || resultState === 'REJECTED') {
+    closeModal();
+    return showToast(resultState === 'RETURNED'
+      ? '↩️ النتيجة مُرجعة للمراجعة — أعد احتسابها قبل الاعتماد'
+      : '⛔ النتيجة مرفوضة — أعد احتسابها قبل الاعتماد', 'warning');
+  }
   if (state.saved.resultStatus === 'approved') { closeModal(); return showToast('النتيجة معتمدة بالفعل', 'warning'); }
   if (state.saved.resultStatus === 'pending_approval' && !finalStage) {
     closeModal();
@@ -1037,6 +1091,90 @@ async function confirmApproveTermResult() {
   }
 }
 
+/* المراجعة خطوة مستقلة للأب الكاهن: ترفع النتيجة NOT_REVIEWED إلى
+   PENDING_APPROVAL قبل الاعتماد النهائي، ولا تعتمدها نهائيًا. */
+function reviewStudentTermResult(studentId, termId) {
+  const user = State.currentUser;
+  const actor = (user && user.data) || user || {};
+  if (typeof ResultEngine === 'undefined' || !ResultEngine.canApprove(user)) {
+    return showToast('⚠️ مراجعة النتيجة من صلاحية أمين الخدمة أو الأمين المساعد أو مسؤول الكنترول أو الأب الكاهن', 'error');
+  }
+  const student = (AppData.students || []).find(item => String(item.id) === String(studentId));
+  if (!student) return showToast('لم يتم العثور على الدارس', 'error');
+  const term = termId || TermPerformance.currentTermId();
+  const state = ResultEngine.staleness(student, term);
+  if (!state.hasRecord) return showToast('⚠️ لا توجد نتيجة محتسبة لهذا الترم — احتسبها أولًا', 'error');
+  const resultState = typeof ResultEngine.resultStateOf === 'function' ? ResultEngine.resultStateOf(state.saved) : state.saved.resultStatus;
+  if (resultState !== 'NOT_REVIEWED' || state.saved.resultStatus === 'not_created') {
+    return showToast('النتيجة ليست تحت المراجعة — لا تحتاج إلى مراجعة', 'warning');
+  }
+  if (state.stale) {
+    return showToast(`⚠️ السجلات تغيّرت بعد الاحتساب (الحالي: ${state.live.verdict.label}) — أعد الاحتساب ثم راجع`, 'error');
+  }
+  const identity = resultSodIdentity(user, state.saved);
+  if (!identity.canReview) {
+    return showToast('🔒 فصل المهام: المحضّر لا يراجع النتيجة نفسها — يلزم مراجع مستقل', 'error');
+  }
+  if (state.live?.verdict?.key === 'pending' || state.saved?.verdictKey === 'pending') {
+    const pending = state.saved?.sections?.spiritual?.pendingMonths || state.live?.sections?.spiritual?.pendingMonths || [];
+    return showToast(`⚠️ لا يمكن مراجعة النتيجة: الحكم موقوف على النوتة الروحية — ${pending.length} شهر بلا تسجيل (${pending.join('، ')}). أكمل التسجيل أو أكّد الشهر كعدم تقديم، ثم أعد الاحتساب`, 'error');
+  }
+  State.reviewDraft = { studentId: student.id, termId: term };
+  showModal(`
+    <h3 style="margin-top:0">🔎 مراجعة النتيجة: ${Helpers.escapeHtml(student.name || student.id)}</h3>
+    <div class="gold-line"></div>
+    <div class="info-msg">المراجعة تنقل النتيجة من «تحت المراجعة (NOT_REVIEWED)» إلى «تحت الاعتماد (PENDING_APPROVAL)» لتظهر جاهزة للاعتماد النهائي. لا تُعتمد النتيجة نهائيًا في هذه الخطوة.</div>
+    <div class="modal-actions"><button class="btn btn-outline" onclick="closeModal()">إلغاء</button><button class="btn btn-gold" onclick="confirmReviewStudentTermResult()">🔎 تأكيد المراجعة</button></div>
+  `, 'modal');
+}
+
+async function confirmReviewStudentTermResult() {
+  const draft = State.reviewDraft;
+  if (!draft) return showToast('لا توجد مسودة مراجعة', 'error');
+  const user = State.currentUser;
+  const actor = (user && user.data) || user || {};
+  if (typeof ResultEngine === 'undefined' || !ResultEngine.canApprove(user)) {
+    closeModal();
+    return showToast('⚠️ مراجعة النتيجة من صلاحية أمين الخدمة أو الأمين المساعد أو مسؤول الكنترول أو الأب الكاهن', 'error');
+  }
+  const student = (AppData.students || []).find(item => String(item.id) === String(draft.studentId));
+  if (!student) { closeModal(); return showToast('لم يتم العثور على الدارس', 'error'); }
+  const state = ResultEngine.staleness(student, draft.termId);
+  if (!state.hasRecord) { closeModal(); return showToast('⚠️ لا توجد نتيجة محتسبة لهذا الترم — احتسبها أولًا', 'error'); }
+  const resultState = typeof ResultEngine.resultStateOf === 'function' ? ResultEngine.resultStateOf(state.saved) : state.saved.resultStatus;
+  if (resultState !== 'NOT_REVIEWED' || state.saved.resultStatus === 'not_created') {
+    closeModal();
+    return showToast('النتيجة ليست تحت المراجعة — لا تحتاج إلى مراجعة', 'warning');
+  }
+  if (state.stale) {
+    closeModal();
+    return showToast('⚠️ السجلات تغيّرت بعد الاحتساب — أعد الاحتساب ثم راجع', 'error');
+  }
+  const identity = resultSodIdentity(user, state.saved);
+  if (!identity.canReview) {
+    closeModal();
+    return showToast('🔒 فصل المهام: المحضّر لا يراجع النتيجة نفسها — يلزم مراجع مستقل', 'error');
+  }
+  if (state.live?.verdict?.key === 'pending' || state.saved?.verdictKey === 'pending') {
+    const pending = state.saved?.sections?.spiritual?.pendingMonths || state.live?.sections?.spiritual?.pendingMonths || [];
+    closeModal();
+    return showToast(`⚠️ لا يمكن مراجعة النتيجة: الحكم موقوف على النوتة الروحية — ${pending.length} شهر بلا تسجيل (${pending.join('، ')}). أكمل التسجيل أو أكّد الشهر كعدم تقديم، ثم أعد الاحتساب`, 'error');
+  }
+  closeModal();
+  try {
+    showLoading('جارٍ مراجعة النتيجة...');
+    const record = await ResultEngine.markReviewed(student, draft.termId, actor, { reason: 'مراجعة النتيجة ورفعها للاعتماد' });
+    State.reviewDraft = null;
+    showToast(`🔎 تمت مراجعة النتيجة: ${record.verdictLabel || ''} — أصبحت «تحت الاعتماد» وجاهزة للاعتماد النهائي`);
+    renderApp();
+  } catch (error) {
+    console.error(error);
+    showToast(`❌ ${error.message || 'تعذرت مراجعة النتيجة'}`, 'error');
+  } finally {
+    hideLoading();
+  }
+}
+
 function renderStudentTermPerformance(student, options = {}) {
   const thirdPerson = Boolean(options.thirdPerson);
   const candidate = State.activeTab.termPerformance_termId || TermPerformance.currentTermId();
@@ -1055,7 +1193,27 @@ function renderStudentTermPerformance(student, options = {}) {
   });
   const selected = own.some(period => String(period.id) === String(candidate)) ? candidate : (own[0] ? String(own[0].id) : candidate);
   const period = TermPerformance.period(selected);
-  const result = TermPerformance.calculate(student, selected);
+  const termState = TermPerformance.termState(period);
+  const undated = termState.key === 'undated';
+  /* المدى يُكتب كما في قائمة الترم: تاريخ مقروء، ولا يظهر مدى مقلوب. */
+  const rangeLine = termState.key === 'undated' ? '' : `${Helpers.escapeHtml(Helpers.formatDate(period.startDate) || period.startDate)} إلى ${Helpers.escapeHtml(Helpers.formatDate(period.endDate) || period.endDate)} • `;
+  const periodLine = undated ? 'تواريخ الترم غير محددة، فلم تُنشأ نتيجته بعد. تُضبط من إعدادات الترم.' : '';
+  if (typeof ResultEngine === 'undefined' || typeof ResultEngine.resultView !== 'function') return '';
+  const canonical = ResultEngine.resultView(student, selected, { withLive: true });
+  const result = canonical.live;
+  const view = canonical.view;
+  const sections = view.sections || {};
+  const att = sections.attendance || {};
+  const spi = sections.spiritual || {};
+  const yw = sections.yearWork || {};
+  const limits = view.limits || {};
+  const gates = view.gates || {};
+  const resultStatus = canonical.status;
+  const finalStatus = TermPerformance.finalStatus(student, {
+    resultStatus,
+    examEntry: Boolean(gates.examEntry),
+    service: Boolean(gates.service)
+  });
   const fmt = value => Number(value || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
   /* الكسر «س / ص» في خلية واحدة لا يُكسر بين الرقمين مهما ضاق العمود. */
   const frac = (value, total, opts) => (typeof Helpers.fraction === 'function' ? Helpers.fraction(value, total, opts) : `${fmt(value)} / ${fmt(total)}`);
@@ -1070,21 +1228,17 @@ function renderStudentTermPerformance(student, options = {}) {
   const figure = (recorded, value) => (recorded ? `${value}%` : '—');
   const caption = (recorded, label) => (recorded ? label : 'لم تُسجَّل بعد');
   const help = (title, body) => `<details class="help-inline"><summary>${title}</summary><div class="footnote">${body}</div></details>`;
-  const termState = TermPerformance.termState(period);
-  const undated = termState.key === 'undated';
-  /* المدى يُكتب كما في قائمة الترم: تاريخ مقروء، ولا يظهر مدى مقلوب. */
-  const rangeLine = termState.key === 'undated' ? '' : `${Helpers.escapeHtml(Helpers.formatDate(period.startDate) || period.startDate)} إلى ${Helpers.escapeHtml(Helpers.formatDate(period.endDate) || period.endDate)} • `;
-  const periodLine = undated ? 'تواريخ الترم غير محددة، فلم تُنشأ نتيجته بعد. تُضبط من إعدادات الترم.' : '';
-  const statusDetail = `${rangeLine}${termStatusBadge(period)} • حالة النتيجة: ${resultStatusBadge(result.resultStatus)} • ${result.frozen ? 'إعدادات الترم مثبّتة عند بداية الترم' : 'تعتمد على الإعدادات الحالية'}`;
-  const detailLine = `القيد: <strong>${Helpers.escapeHtml(registration)}</strong> • حضور: ${result.attendance.present} • غياب: ${result.attendance.absent} • تأخير: ${result.attendance.late} • نقاط اليوم: ${fmt(result.attendancePoints)} / ${fmt(result.attendanceMax)} • أعمال السنة: ${fmt(result.coursework.total)} / ${fmt(result.courseworkMax)} • البونص: ${fmt(result.coursework.bonus)} • الأهلية: <strong>${result.eligible ? 'مستوفاة' : 'غير مستوفاة'}</strong>`;
+  const statusDetail = `${rangeLine}${termStatusBadge(period)} • حالة النتيجة: ${resultStatusBadge(resultStatus)} • ${result.frozen ? 'إعدادات الترم مثبّتة عند بداية الترم' : 'تعتمد على الإعدادات الحالية'}`;
+  const detailLine = `القيد: <strong>${Helpers.escapeHtml(registration)}</strong> • حضور: ${att.present ?? 0} • غياب: ${att.absent ?? 0} • تأخير: ${att.late ?? 0} • نقاط اليوم: ${fmt(att.points)} / ${fmt(att.max)} • أعمال السنة: ${fmt(yw.total)} / ${fmt(yw.max)} • البونص: ${fmt(yw.bonus)} • الأهلية: <strong>${gates.examEntry ? 'مستوفاة' : 'غير مستوفاة'}</strong>`;
   const nothingRecorded = !has.attendance && !has.spiritual && !has.coursework && !has.exams;
-  const weekTable = result.dayScores.length
-    ? `<div class="table-wrap"><table><thead><tr><th>الأسبوع</th><th>إجمالي اليوم</th></tr></thead><tbody>${result.dayScores.map(day => `<tr><td>${day.week}</td><td>${frac(day.total, day.max)}</td></tr>`).join('')}</tbody></table></div>`
+  const dayScores = result.dayScores || [];
+  const weekTable = dayScores.length
+    ? `<div class="table-wrap"><table><thead><tr><th>الأسبوع</th><th>إجمالي اليوم</th></tr></thead><tbody>${dayScores.map(day => `<tr><td>${day.week}</td><td>${frac(day.total, day.max)}</td></tr>`).join('')}</tbody></table></div>`
     : `<div class="footnote">${has.attendance ? 'سجلات الحضور مسجّلة لكنها غير مرتبطة بأسبوع محاضرة، فلا سجل أسبوعي بعد.' : 'لا توجد سجلات حضور لهذا الترم.'}</div>`;
   return `<div class="card">${thirdPerson ? '' : '<div class="card-title">📊 أدائي حسب الكتاب والترم</div><div class="gold-line"></div>'}
     ${termPerformancePicker(selected, student)}
     ${periodLine ? `<div class="footnote">${periodLine}</div>` : ''}
-    <div class="stats-grid"><div class="stat-card"><div class="num">${figure(has.attendance, result.attendance.percentage)}</div><div class="lbl">${caption(has.attendance, 'الحضور الفعلي')}</div></div><div class="stat-card"><div class="num">${figure(has.attendance, result.attendanceScorePercent)}</div><div class="lbl">${caption(has.attendance, `نقاط الحضور (الشرط ${result.examEntryRequired}%)`)}</div></div><div class="stat-card"><div class="num">${figure(has.spiritual, result.spiritualCommitment)}</div><div class="lbl">${caption(has.spiritual, `النوتة الروحية (الشرط ${result.policy?.successPolicy?.spiritualRequired ?? 65}%)`)}</div></div><div class="stat-card"><div class="num">${figure(has.coursework, result.courseworkPercent)}</div><div class="lbl">${caption(has.coursework, `أعمال السنة (الشرط ${result.serviceRequired}%)`)}</div></div><div class="stat-card"><div class="num">${result.examMax ? `${result.examPercent}%` : '—'}</div><div class="lbl">${result.examMax ? 'الامتحانات' : 'لم تُسجَّل بعد'}</div></div><div class="stat-card"><div class="num" style="color:${nothingRecorded ? 'var(--muted-2)' : result.finalStatus.color}">${nothingRecorded ? '—' : result.finalStatus.label}</div><div class="lbl">${nothingRecorded ? 'لم تُسجَّل بعد' : 'الموقف النهائي'}</div></div></div>
+    <div class="stats-grid"><div class="stat-card"><div class="num">${figure(has.attendance, att.actualPercent)}</div><div class="lbl">${caption(has.attendance, 'الحضور الفعلي')}</div></div><div class="stat-card"><div class="num">${figure(has.attendance, att.percent)}</div><div class="lbl">${caption(has.attendance, `نقاط الحضور (الشرط ${limits.minExamEntryPercent ?? '—'}%)`)}</div></div><div class="stat-card"><div class="num">${figure(has.spiritual, spi.overall)}</div><div class="lbl">${caption(has.spiritual, `النوتة الروحية (الشرط ${limits.spiritualRequired ?? '—'}%)`)}</div></div><div class="stat-card"><div class="num">${figure(has.coursework, yw.percent)}</div><div class="lbl">${caption(has.coursework, `أعمال السنة (الشرط ${limits.serviceRequired ?? '—'}%)`)}</div></div><div class="stat-card"><div class="num">${result.examMax ? `${result.examPercent}%` : '—'}</div><div class="lbl">${result.examMax ? 'الامتحانات' : 'لم تُسجَّل بعد'}</div></div><div class="stat-card"><div class="num" style="color:${nothingRecorded ? 'var(--muted-2)' : finalStatus.color}">${nothingRecorded ? '—' : finalStatus.label}</div><div class="lbl">${nothingRecorded ? 'لم تُسجَّل بعد' : 'الموقف النهائي'}</div></div></div>
     ${help('من أين جاءت هذه الأرقام', `${statusDetail}<br>${detailLine}`)}
     ${weekTable}</div>${renderTermResultCard(student, selected)}`;
 }
@@ -1119,36 +1273,32 @@ function termStandingV4Model(students, population = students) {
   const filtered = termPerformanceFiltered(students || []);
   const examRanks = RankingEngine.examRanks(selected, RankingEngine.currentScope(), population);
   const rows = filtered.map(student => {
-    const approved = RankingEngine.approvedRecord(student, selected);
-    let view;
-    let evaluation = null;
-    if (approved) {
-      const att = approved.sections && approved.sections.attendance ? approved.sections.attendance : {};
-      view = {
-        live: false,
-        attendance: att.percent,
-        coursework: approved.sections && approved.sections.yearWork ? approved.sections.yearWork.percent : null,
-        spiritual: approved.sections && approved.sections.spiritual ? approved.sections.spiritual.overall : null,
-        examEntry: Boolean(approved.gates && approved.gates.examEntry),
-        service: Boolean(approved.gates && approved.gates.service),
-        verdict: { key: 'approved', label: approved.verdictLabel || '—' },
-        reasons: Array.isArray(approved.reasons) ? approved.reasons : []
-      };
-    } else {
-      evaluation = ResultEngine.evaluate(student, selected);
-      view = {
-        live: true,
-        attendance: evaluation.attendancePercent,
-        coursework: evaluation.courseworkPercent,
-        spiritual: evaluation.spiritualCommitment,
-        examEntry: Boolean(evaluation.examEntry),
-        service: Boolean(evaluation.serviceQualified),
-        verdict: { ...(evaluation.verdict || { key: 'pending', label: '—' }) },
-        reasons: Array.isArray(evaluation.reasons) ? evaluation.reasons : []
-      };
-    }
+    const canonical = ResultEngine.resultView(student, selected, { withLive: true });
+    const cview = canonical.view;
+    const att = cview.sections?.attendance || {};
+    const approved = canonical.useSaved ? canonical.saved : null;
+    const evaluation = canonical.useSaved ? null : canonical.live;
+    const view = canonical.useSaved ? {
+      live: false,
+      attendance: att.percent,
+      coursework: cview.sections?.yearWork?.percent,
+      spiritual: cview.sections?.spiritual?.overall,
+      examEntry: Boolean(cview.gates && cview.gates.examEntry),
+      service: Boolean(cview.gates && cview.gates.service),
+      verdict: { key: cview.verdictKey || 'approved', label: cview.verdictLabel || '—' },
+      reasons: Array.isArray(cview.reasons) ? cview.reasons : []
+    } : {
+      live: true,
+      attendance: att.percent,
+      coursework: cview.sections?.yearWork?.percent,
+      spiritual: cview.sections?.spiritual?.overall,
+      examEntry: Boolean(cview.gates && cview.gates.examEntry),
+      service: Boolean(cview.gates && cview.gates.service),
+      verdict: { key: cview.verdictKey || 'pending', label: cview.verdictLabel || '—' },
+      reasons: Array.isArray(cview.reasons) ? cview.reasons : []
+    };
     const finalStatus = TermPerformance.finalStatus(student, {
-      resultStatus: approved ? 'approved' : TermPerformance.resultStatus(student, selected),
+      resultStatus: canonical.status,
       examEntry: view.examEntry,
       service: view.service
     });
@@ -1266,35 +1416,30 @@ function renderTermStandingTable(students, population = students, options = {}) 
   const pill = (ok, yes, no) => `<span class="badge" style="background:${ok ? '#2e7d32' : '#c62828'}18;color:${ok ? '#2e7d32' : '#c62828'};border:1px solid ${ok ? '#2e7d32' : '#c62828'}55;font-weight:700">${ok ? '✅' : '⛔'} ${Helpers.escapeHtml(ok ? yes : no)}</span>`;
   const counts = { qualified: 0, exam_only: 0, denied: 0, pending: 0 };
   const rows = filtered.map(student => {
-    const approved = RankingEngine.approvedRecord(student, selected);
-    let view;
-    if (approved) {
-      const att = approved.sections?.attendance || {};
-      view = {
-        live: false,
-        attendance: att.percent,
-        coursework: approved.sections?.yearWork?.percent,
-        spiritual: approved.sections?.spiritual?.overall,
-        examEntry: Boolean(approved.gates?.examEntry),
-        service: Boolean(approved.gates?.service),
-        verdict: { key: 'approved', label: approved.verdictLabel || '—', color: '#2e7d32' },
-        reasons: Array.isArray(approved.reasons) ? approved.reasons : [],
-        resultStatus: 'approved'
-      };
-    } else {
-      const evaluation = ResultEngine.evaluate(student, selected);
-      view = {
-        live: true,
-        attendance: evaluation.attendancePercent,
-        coursework: evaluation.courseworkPercent,
-        spiritual: evaluation.spiritualCommitment,
-        examEntry: Boolean(evaluation.examEntry),
-        service: Boolean(evaluation.serviceQualified),
-        verdict: { ...(evaluation.verdict || { key: 'pending', label: '—' }), color: verdictColor(evaluation.verdict) },
-        reasons: Array.isArray(evaluation.reasons) ? evaluation.reasons : [],
-        resultStatus: TermPerformance.resultStatus(student, selected)
-      };
-    }
+    const canonical = ResultEngine.resultView(student, selected, { withLive: true });
+    const cview = canonical.view;
+    const att = cview.sections?.attendance || {};
+    const view = canonical.useSaved ? {
+      live: false,
+      attendance: att.percent,
+      coursework: cview.sections?.yearWork?.percent,
+      spiritual: cview.sections?.spiritual?.overall,
+      examEntry: Boolean(cview.gates?.examEntry),
+      service: Boolean(cview.gates?.service),
+      verdict: { key: cview.verdictKey || 'approved', label: cview.verdictLabel || '—', color: '#2e7d32' },
+      reasons: Array.isArray(cview.reasons) ? cview.reasons : [],
+      resultStatus: canonical.status
+    } : {
+      live: true,
+      attendance: att.percent,
+      coursework: cview.sections?.yearWork?.percent,
+      spiritual: cview.sections?.spiritual?.overall,
+      examEntry: Boolean(cview.gates?.examEntry),
+      service: Boolean(cview.gates?.service),
+      verdict: { ...(canonical.live?.verdict || { key: 'pending', label: '—' }), color: verdictColor(canonical.live?.verdict) },
+      reasons: Array.isArray(cview.reasons) ? cview.reasons : [],
+      resultStatus: canonical.status
+    };
     const key = view.live ? view.verdict.key : 'approved';
     if (counts[key] !== undefined) counts[key] += 1;
     const finalStatus = TermPerformance.finalStatus(student, { resultStatus: view.resultStatus, examEntry: view.examEntry, service: view.service });
@@ -1345,51 +1490,62 @@ function renderTermPerformanceOverview(students, population = students) {
   const ranks = RankingEngine.performanceRanks(population, selected, RankingEngine.currentScope());
   const showRank = (map, student, text) => `${text}<br><small>المركز: ${RankingEngine.badge(map.get(String(student.id)))}</small>`;
   /* الموقف العام وسببه من محرك النتيجة نفسه، ويُحسب مرة واحدة لكل دارس عند الطلب. */
-  const evaluationCache = new Map();
-  const evaluationOf = student => {
+  const viewCache = new Map();
+  const viewOf = student => {
     const key = String(student.id);
-    if (!evaluationCache.has(key)) {
-      try { evaluationCache.set(key, ResultEngine.evaluate(student, selected)); }
-      catch (err) { evaluationCache.set(key, null); }
+    if (!viewCache.has(key)) {
+      try { viewCache.set(key, ResultEngine.resultView(student, selected, { withLive: true })); }
+      catch (err) { viewCache.set(key, null); }
     }
-    return evaluationCache.get(key);
+    return viewCache.get(key);
   };
   const verdictOf = student => {
-    const verdict = evaluationOf(student)?.verdict;
-    return { ...(verdict || { key: 'pending', label: '—' }), color: verdictColor(verdict) };
+    const resolved = viewOf(student);
+    const verdict = resolved ? { key: resolved.view.verdictKey || 'pending', label: resolved.view.verdictLabel || '—' } : { key: 'pending', label: '—' };
+    return { ...verdict, color: verdictColor(verdict) };
   };
   const reasonsOf = student => {
-    const evaluation = evaluationOf(student);
-    return Array.isArray(evaluation?.reasons) ? evaluation.reasons : [];
+    const resolved = viewOf(student);
+    return resolved && Array.isArray(resolved.view.reasons) ? resolved.view.reasons : [];
   };
   const canApproveRows = typeof ResultEngine !== 'undefined' && ResultEngine.canApprove(currentUserForRows());
+  const rowsUser = currentUserForRows();
   const rows = filtered.map(student => {
-    const result = ranks.performance.get(String(student.id)) || TermPerformance.calculate(student, selected);
     const registration = TermPerformance.resultEntry(student, selected).registrationStatus || student.status || '—';
-    const approved = RankingEngine.approvedRecord(student, selected);
-    const att = approved?.sections?.attendance || {};
-    const view = approved ? {
+    const canonical = viewOf(student);
+    const cview = canonical ? canonical.view : { sections: {}, gates: {}, reasons: [] };
+    const att = cview.sections?.attendance || {};
+    const finalStatus = TermPerformance.finalStatus(student, {
+      resultStatus: canonical ? canonical.status : 'not_created',
+      examEntry: Boolean(cview.gates?.examEntry),
+      service: Boolean(cview.gates?.service)
+    });
+    const view = canonical && canonical.useSaved ? {
       live: false,
       presence: att.actualPercent, attendance: att.percent, late: att.late,
-      spiritual: approved.sections?.spiritual?.overall, coursework: approved.sections?.yearWork?.percent,
-      examEntry: Boolean(approved.gates?.examEntry), service: Boolean(approved.gates?.service),
-      verdict: { label: approved.verdictLabel || '—', color: '#2e7d32' },
-      reasons: Array.isArray(approved.reasons) ? approved.reasons : [],
-      status: { label: approved.verdictLabel || '—', color: '#2e7d32' }
+      spiritual: cview.sections?.spiritual?.overall, coursework: cview.sections?.yearWork?.percent,
+      examEntry: Boolean(cview.gates?.examEntry), service: Boolean(cview.gates?.service),
+      verdict: { label: cview.verdictLabel || '—', color: '#2e7d32' },
+      reasons: Array.isArray(cview.reasons) ? cview.reasons : [],
+      status: { label: cview.verdictLabel || '—', color: '#2e7d32' }
     } : {
       live: true,
-      presence: result.attendance.percentage, attendance: result.attendanceScorePercent, late: result.attendance.late,
-      spiritual: result.spiritualCommitment, coursework: result.courseworkPercent,
-      examEntry: result.examEntry, service: result.service,
+      presence: att.actualPercent, attendance: att.percent, late: att.late,
+      spiritual: cview.sections?.spiritual?.overall, coursework: cview.sections?.yearWork?.percent,
+      examEntry: Boolean(cview.gates?.examEntry), service: Boolean(cview.gates?.service),
       verdict: verdictOf(student),
-      reasons: reasonsOf(student),
-      status: result.finalStatus
+      reasons: Array.isArray(cview.reasons) ? cview.reasons : [],
+      status: finalStatus
     };
     /* زر الاعتماد في الصف يظهر لما تقبله البوابة نفسها التي يقبلها الاعتماد الفردي */
-    const rowApproval = canApproveRows ? termApprovalCheck(student, selected, currentUserForRows()) : { ok: false };
+    const rowApproval = canApproveRows ? termApprovalCheck(student, selected, rowsUser) : { ok: false };
+    const rowSaved = TermPerformance.resultEntry(student, selected) || {};
+    const rowState = typeof ResultEngine.resultStateOf === 'function' ? ResultEngine.resultStateOf(rowSaved) : (rowSaved.resultState || rowSaved.resultStatus);
+    const rowIdentity = resultSodIdentity(rowsUser, rowSaved);
+    const rowCanReview = canApproveRows && rowIdentity.canReview && rowSaved.resultStatus && rowSaved.resultStatus !== 'not_created' && rowSaved.resultStatus !== 'approved' && rowState === 'NOT_REVIEWED';
     const num = value => (value === null || value === undefined || Number.isNaN(Number(value))) ? '—' : `${Number(value)}%`;
     const liveTag = view.live ? ' <small title="قيم السجلات الحالية قبل الاعتماد — بلا مركز رسمي">حالي</small>' : '';
-    return `<tr><td><strong>${Helpers.escapeHtml(student.name)}</strong><br><small>${Helpers.escapeHtml(student.id)}</small></td><td>${Helpers.escapeHtml(student.studyBatchYear || student.batchYear || '—')}</td><td>${Helpers.escapeHtml(registration)}</td><td>${showRank(ranks.presence, student, num(view.presence))}${liveTag}</td><td>${showRank(ranks.attendance, student, num(view.attendance))}</td><td>${view.late ?? '—'}</td><td>${showRank(ranks.spiritual, student, num(view.spiritual))}</td><td>${showRank(ranks.coursework.total, student, num(view.coursework))}</td><td>${ranks.exams.averageOf(student) === null ? '—' : `${ranks.exams.averageOf(student)}%`}<br><small>${Helpers.escapeHtml(RankingEngine.examPlace(ranks.exams, student))}</small></td><td>${view.examEntry ? '<span class="badge badge-success">امتحان ✅</span>' : '<span class="badge badge-danger">امتحان ⛔</span>'} ${view.service ? '<span class="badge badge-success">خدمة ✅</span>' : '<span class="badge badge-warning">خدمة ⛔</span>'}</td><td><span class="badge" style="background:${view.verdict.color}18;color:${view.verdict.color};border:1px solid ${view.verdict.color}55;font-weight:700">${Helpers.escapeHtml(view.verdict.label)}</span></td><td style="max-width:300px"><small>${Helpers.escapeHtml(view.reasons.length ? view.reasons.join(' • ') : 'مستوفٍ للشروط — لا مانع')}</small></td><td><span class="badge" style="background:${view.status.color}18;color:${view.status.color};border:1px solid ${view.status.color}55;font-weight:700">${Helpers.escapeHtml(view.status.label)}</span></td><td><div class="table-actions">${rowApproval.ok ? UI.iconAction({ name: 'approve', label: 'اعتماد نتيجة الدارس', tone: 'ok', onClick: `approveStudentTermResult('${Helpers.escapeHtml(String(student.id))}',${Helpers.escapeHtml(JSON.stringify(String(selected)))})` }) : ''}${UI.iconAction({ name: 'open', label: 'فتح الملف', onClick: `openStudentFile('${student.id}','performance')` })}${UI.iconAction({ name: 'print', label: 'طباعة السجل الأكاديمي', onClick: `printStudentAcademicFile('${student.id}')` })}</div></td></tr>`;
+    return `<tr><td><strong>${Helpers.escapeHtml(student.name)}</strong><br><small>${Helpers.escapeHtml(student.id)}</small></td><td>${Helpers.escapeHtml(student.studyBatchYear || student.batchYear || '—')}</td><td>${Helpers.escapeHtml(registration)}</td><td>${showRank(ranks.presence, student, num(view.presence))}${liveTag}</td><td>${showRank(ranks.attendance, student, num(view.attendance))}</td><td>${view.late ?? '—'}</td><td>${showRank(ranks.spiritual, student, num(view.spiritual))}</td><td>${showRank(ranks.coursework.total, student, num(view.coursework))}</td><td>${ranks.exams.averageOf(student) === null ? '—' : `${ranks.exams.averageOf(student)}%`}<br><small>${Helpers.escapeHtml(RankingEngine.examPlace(ranks.exams, student))}</small></td><td>${view.examEntry ? '<span class="badge badge-success">امتحان ✅</span>' : '<span class="badge badge-danger">امتحان ⛔</span>'} ${view.service ? '<span class="badge badge-success">خدمة ✅</span>' : '<span class="badge badge-warning">خدمة ⛔</span>'}</td><td><span class="badge" style="background:${view.verdict.color}18;color:${view.verdict.color};border:1px solid ${view.verdict.color}55;font-weight:700">${Helpers.escapeHtml(view.verdict.label)}</span></td><td style="max-width:300px"><small>${Helpers.escapeHtml(view.reasons.length ? view.reasons.join(' • ') : 'مستوفٍ للشروط — لا مانع')}</small></td><td><span class="badge" style="background:${view.status.color}18;color:${view.status.color};border:1px solid ${view.status.color}55;font-weight:700">${Helpers.escapeHtml(view.status.label)}</span></td><td><div class="table-actions">${rowApproval.ok && rowApproval.finalStage ? UI.iconAction({ name: 'approve', label: 'اعتماد نتيجة الدارس', tone: 'ok', onClick: `approveStudentTermResult('${Helpers.escapeHtml(String(student.id))}',${Helpers.escapeHtml(JSON.stringify(String(selected)))})` }) : ''}${rowCanReview ? UI.iconAction({ name: 'review', label: 'مراجعة', tone: 'info', onClick: `reviewStudentTermResult('${Helpers.escapeHtml(String(student.id))}',${Helpers.escapeHtml(JSON.stringify(String(selected)))})` }) : ''}${UI.iconAction({ name: 'open', label: 'فتح الملف', onClick: `openStudentFile('${student.id}','performance')` })}${UI.iconAction({ name: 'print', label: 'طباعة السجل الأكاديمي', onClick: `printStudentAcademicFile('${student.id}')` })}</div></td></tr>`;
   }).join('');
   const currentUser = (typeof State !== 'undefined' && State.currentUser) ? State.currentUser : null;
   const canBulkCompute = typeof ResultEngine !== 'undefined' && ResultEngine.canCompute(currentUser);
@@ -1550,15 +1706,39 @@ function termApprovalCheck(student, termId, user) {
   const state = ResultEngine.staleness(student, termId);
   if (!state.hasRecord) return { ok: false, reason: 'لا توجد نتيجة محتسبة' };
   if (state.saved.resultStatus === 'approved') return { ok: false, reason: 'معتمدة بالفعل' };
-  const finalStage = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(current?.data || current);
-  if (state.saved.resultStatus === 'pending_approval' && !finalStage) return { ok: false, reason: 'معتمدة مبدئيًا وتنتظر الأب الكاهن' };
+  const finalStage = typeof ResultEngine.isFinalApprover === 'function' && ResultEngine.isFinalApprover(current?.data || current, state.saved);
+  const resultState = typeof ResultEngine.resultStateOf === 'function'
+    ? ResultEngine.resultStateOf(state.saved)
+    : ({ under_review: 'NOT_REVIEWED', pending_approval: 'PENDING_APPROVAL', approved: 'APPROVED', correction_requested: 'RETURNED', rejected: 'REJECTED' }[state.saved.resultStatus] || 'NOT_REVIEWED');
+  const identity = resultSodIdentity(current, state.saved);
+  if (!identity.preparedId && resultState !== 'NOT_REVIEWED') {
+    return { ok: false, reason: 'SOD_VIOLATION: لا اعتماد بلا هوية محضّر مسجلة — أعد احتساب النتيجة' };
+  }
+  if (resultState === 'NOT_REVIEWED' && finalStage) {
+    return { ok: false, reason: 'NOT_REVIEWED: النتيجة غير مراجعة — الاعتماد النهائي يتطلب مراجعة مستقلة أولًا' };
+  }
+  if (resultState === 'PENDING_APPROVAL' && !finalStage) return { ok: false, reason: 'رُفعت للاعتماد وتنتظر المعتمد النهائي' };
+  if (!finalStage && !identity.canReview) {
+    return { ok: false, reason: 'SOD_VIOLATION: المحضّر لا يراجع النتيجة نفسها — يلزم مراجع مستقل' };
+  }
+  if (finalStage && resultState === 'PENDING_APPROVAL') {
+    if (!identity.preparedId || !identity.reviewedId) {
+      return { ok: false, reason: 'SOD_VIOLATION: الاعتماد النهائي يلزمه محضّر ومراجع مستقل مسجلان' };
+    }
+    if (identity.preparedId === identity.reviewedId) {
+      return { ok: false, reason: 'SOD_VIOLATION: المراجع والمحضّر شخص واحد' };
+    }
+    if (!identity.canFinal) {
+      return { ok: false, reason: 'SOD_VIOLATION: المعتمد النهائي يجب أن يختلف عن المحضّر والمراجع' };
+    }
+  }
   if (state.stale) return { ok: false, reason: 'السجلات تغيّرت بعد الاحتساب — أعد الاحتساب' };
   const pending = state.saved?.sections?.spiritual?.pendingMonths || state.live?.sections?.spiritual?.pendingMonths || [];
   if (state.live?.verdict?.key === 'pending' || state.saved?.verdictKey === 'pending') {
     return { ok: false, reason: `النوتة الروحية: ${pending.length} شهر بلا تسجيل` };
   }
-  if (!['under_review', 'pending_approval'].includes(state.saved.resultStatus)) {
-    return { ok: false, reason: `حالة النتيجة (${state.saved.resultStatus || 'غير معروفة'}) لا تُعتمد` };
+  if (!['NOT_REVIEWED', 'PENDING_APPROVAL'].includes(resultState)) {
+    return { ok: false, reason: `حالة النتيجة (${state.saved.resultState || state.saved.resultStatus || 'غير معروفة'}) لا تُعتمد` };
   }
   const subjects = Array.isArray(state.saved.sections?.exams?.subjects) && state.saved.sections.exams.subjects.length
     ? state.saved.sections.exams.subjects
@@ -1566,7 +1746,7 @@ function termApprovalCheck(student, termId, user) {
   const carried = subjects
     .filter(row => (row.status || (row.examEntered === false ? 'missing' : (row.passed ? 'passed' : 'failed'))) === 'failed')
     .map(row => String(row.subject));
-  return { ok: true, state, finalStage, carried };
+  return { ok: true, state, finalStage, resultState, carried };
 }
 
 /* الاعتماد الجماعي: نفس بوابة الفردي. من ترفضه البوابة يُتخطى ويُسمّى بسببه،

@@ -114,10 +114,10 @@ function renderStudentTab(t, s) {
         </div>
         <div class="info-msg">تسجّل نوتتك لليوم أو أمس فقط (${Helpers.escapeHtml(windowLabel)}). ${typeof helpLink === 'function' ? helpLink('student-note') : ''}</div>
         ${(() => {
-          if (typeof TermPerformance === 'undefined' || typeof renderSpiritualMonthlyTable !== 'function') return '';
+          if ((typeof ResultEngine === 'undefined' || typeof ResultEngine.resultView !== 'function') || typeof renderSpiritualMonthlyTable !== 'function') return '';
           try {
-            const performance = TermPerformance.calculate(s, TermPerformance.currentTermId());
-            const monthly = performance?.spiritual?.monthlyMinimum;
+            const resolved = ResultEngine.resultView(s, TermPerformance.currentTermId(), { withLive: true });
+            const monthly = resolved.view.sections?.spiritual?.monthly || null;
             return monthly ? `<div class="section-header mt-2">نسبة كل شهر في الترم</div>${renderSpiritualMonthlyTable(monthly)}` : '';
           } catch (error) { return ''; }
         })()}
@@ -245,8 +245,9 @@ function renderStudentAcademicRecord(s) {
     ? AttendanceEngine.currentTermKey() : '';
   const stepResult = (() => {
     try {
-      return (typeof TermPerformance !== 'undefined' && typeof TermPerformance.calculate === 'function')
-        ? TermPerformance.calculate(s, stepTermId) : null;
+      if (typeof ResultEngine === 'undefined' || typeof ResultEngine.resultView !== 'function') return null;
+      const resolved = ResultEngine.resultView(s, stepTermId, { withLive: true });
+      return { sections: resolved.view.sections, limits: resolved.view.limits };
     } catch (error) { return null; }
   })();
   const nextSteps = (typeof NextSteps !== 'undefined' && stepResult)

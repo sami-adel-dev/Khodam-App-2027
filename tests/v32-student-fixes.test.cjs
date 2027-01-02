@@ -211,6 +211,32 @@ test('the student account tab is reachable and never bounces back', () => {
 
 /* ---------- ٣) صفحة حساب الدارس ---------- */
 function accountHarness(overrides = {}) {
+  const termPerformance = overrides.TermPerformance || {
+    currentTermId: () => '2027-01',
+    period: () => ({ studyBook: 'الكتاب الأول', termLabel: 'الترم الثاني', academicYear: '2026 / 2027' }),
+    resultEntry: () => ({ resultStatus: 'approved', verdictLabel: 'مؤهل' }),
+    calculate: () => ({ attendance: { percentage: 82.5 }, spiritualCommitment: 74 })
+  };
+  const resultEngine = overrides.ResultEngine || {
+    resultView: (record, termId) => {
+      const entry = termPerformance.resultEntry(record, termId) || {};
+      const calculated = termPerformance.calculate(record, termId) || {};
+      return {
+        useSaved: entry.resultStatus === 'approved',
+        status: entry.resultStatus || 'not_created',
+        saved: entry,
+        view: {
+          verdictLabel: entry.verdictLabel || '',
+          gates: {}, limits: {},
+          sections: {
+            attendance: { actualPercent: calculated.attendance?.percentage, percent: calculated.attendanceScorePercent },
+            spiritual: { overall: calculated.spiritualCommitment }
+          },
+          reasons: []
+        }
+      };
+    }
+  };
   const context = vm.createContext({
     console, Date, Math, JSON, Array, Object, String, Number, Boolean, Set, Map, Error,
     State: { currentUser: { type: 'student', data: overrides.record || {
@@ -230,12 +256,8 @@ function accountHarness(overrides = {}) {
       getServantAdminRoleLabel: v => v,
       getMyStaffRecord: () => ({})
     },
-    TermPerformance: overrides.TermPerformance || {
-      currentTermId: () => '2027-01',
-      period: () => ({ studyBook: 'الكتاب الأول', termLabel: 'الترم الثاني', academicYear: '2026 / 2027' }),
-      resultEntry: () => ({ resultStatus: 'approved', verdictLabel: 'مؤهل' }),
-      calculate: () => ({ attendance: { percentage: 82.5 }, spiritualCommitment: 74 })
-    },
+    TermPerformance: termPerformance,
+    ResultEngine: resultEngine,
     helpLink: () => ''
   });
   vm.runInContext(read('public/js/ui/account-page.js'), context);

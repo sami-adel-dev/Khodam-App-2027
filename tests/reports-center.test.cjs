@@ -48,6 +48,32 @@ function makeContext(settings = {}) {
       },
       calculate: () => ({ attendanceScorePercent: 0, courseworkPercent: 0, spiritualCommitment: 0, examPercent: 0, examMax: 0, eligible: false, finalStatus: { key: 'in_progress', label: '' } })
     },
+    ResultEngine: {
+      resultView: () => ({
+        useSaved: false, status: 'not_created', saved: {}, source: 'live',
+        view: {
+          verdictLabel: 'غير مؤهل', verdictKey: 'denied',
+          gates: { examEntry: false, service: false },
+          limits: { minExamEntryPercent: 0, spiritualRequired: 0, serviceRequired: 0, minSubjectPass: 50 },
+          sections: {
+            attendance: { percent: 0, actualPercent: 0, passed: false },
+            spiritual: { overall: 0, items: [], shortItems: [], pendingMonths: [], passed: false },
+            yearWork: { percent: 0, total: 0, max: 100, passed: false, items: [] },
+            exams: { subjects: [], entered: 0, missing: [], failed: [] }
+          },
+          reasons: []
+        },
+        live: {
+          examMax: 0, examPercent: 0, attendancePercent: 0, courseworkPercent: 0, spiritualCommitment: 0,
+          examEligibility: { eligible: false, blockedBy: [], attendance: { value: 0, required: 0, passed: false }, spiritual: { required: 0, passed: false, items: [], streakMonths: [], barred: false } },
+          serviceEligibility: { eligible: false },
+          verdict: { key: 'denied', label: 'غير مؤهل' },
+          limits: { minExamEntryPercent: 0, spiritualRequired: 0, serviceRequired: 0, minSubjectPass: 50 },
+          reasons: [], attendanceRecords: [], notes: []
+        }
+      }),
+      limitsSummary: () => ''
+    },
     AttendanceEngine: { calculate: () => ({}), currentTermKey: () => 't', termInfo: () => ({}) },
     RankingEngine: { currentScope: () => 'batch', performanceRanks: () => ({ spiritual: new Map(), performance: new Map() }), text: () => '—', reportScope: () => '' },
     SystemConfig: {

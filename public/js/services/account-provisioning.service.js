@@ -2,23 +2,25 @@ const AccountProvisioning = {
   inFlight: false,
 
   _canActorCreate(targetRole, actorRole, actorData) {
-    const isPriestOrDev = ['dev', 'developer', 'priest'].includes(actorRole)
+    /* D2: لا مسار عميل لإنشاء كاهن أو قيادة. المطوّر يدير الحسابات التشغيلية
+       فقط (خادم/دارس/خريج) بلا صلاحيات. أدمن المنصة ليس ضمن تسلسل الإنشاء. */
+    const isPriest = actorRole === 'priest'
       || (typeof Helpers !== 'undefined' && Helpers.isFatherPriest(actorData));
-    /* أدمن المنصة ليس ضمن تسلسل إنشاء الحسابات (قرار P1)؛ صلاحياته التشغيلية
-       والقرائية تبقى كما هي، ولا يُمنح إنشاء خادم أو دارس أو خريج. */
+    const isDeveloper = ['dev', 'developer'].includes(actorRole)
+      || (typeof Helpers !== 'undefined' && Helpers.isDeveloper(actorData));
     const isServiceMgr = actorRole === 'service_manager'
       || (typeof Helpers !== 'undefined' && Helpers.isServiceManager(actorData));
     const isAssistant = actorRole === 'assistant_service_manager'
       || (typeof Helpers !== 'undefined' && Helpers.isAssistant(actorData));
 
-    if (['priest', 'service_manager'].includes(targetRole)) return isPriestOrDev;
-    if (targetRole === 'assistant_service_manager') return isPriestOrDev;
+    if (['service_manager', 'assistant_service_manager'].includes(targetRole)) return isPriest;
+    if (targetRole === 'priest') return false;
     if (targetRole === 'servant') {
-      return isPriestOrDev || isServiceMgr || isAssistant
+      return isPriest || isServiceMgr || isAssistant
         || (typeof Helpers !== 'undefined' && Helpers.canManageServants(actorData));
     }
     if (['student', 'graduate'].includes(targetRole)) {
-      return isPriestOrDev || isServiceMgr || isAssistant
+      return isPriest || isServiceMgr || isAssistant
         || (typeof Helpers !== 'undefined' && Helpers.canCreateStudents(actorData));
     }
     return false;
@@ -60,7 +62,10 @@ const AccountProvisioning = {
     let resolvedRole = accountType;
     let resolvedAssignmentType = assignmentType;
     if (accountType === 'leadership') {
-      if (!['priest', 'service_manager', 'assistant_service_manager'].includes(leadershipRole)) {
+      if (leadershipRole === 'priest') {
+        throw new Error('إنشاء حساب الأب الكاهن يتم خارج التطبيق (Admin SDK) فقط.');
+      }
+      if (!['service_manager', 'assistant_service_manager'].includes(leadershipRole)) {
         throw new Error('اختر الصفة القيادية المطلوبة.');
       }
       if (leadershipRole === 'service_manager' && assignmentType === 'assistant_secretary') {
@@ -74,8 +79,16 @@ const AccountProvisioning = {
       throw new Error('نوع الحساب غير مدعوم.');
     }
 
+    if (resolvedRole === 'priest') {
+      throw new Error('إنشاء حساب الأب الكاهن يتم خارج التطبيق (Admin SDK) فقط.');
+    }
     if (!this._canActorCreate(resolvedRole, actorRole, actorData)) {
       throw new Error('لا توجد صلاحية لإضافة هذا النوع من الحسابات.');
+    }
+    const actorIsDeveloper = ['dev', 'developer'].includes(actorRole)
+      || (typeof Helpers !== 'undefined' && Helpers.isDeveloper(actorData));
+    if (actorIsDeveloper && !['servant', 'student', 'graduate'].includes(resolvedRole)) {
+      throw new Error('المطوّر ينشئ الحسابات التشغيلية فقط (خادم/دارس/خريج).');
     }
 
     if (resolvedRole === 'service_manager' && !resolvedAssignmentType) {
@@ -106,7 +119,7 @@ const AccountProvisioning = {
     }
 
     const hasExplicitPerms = profile?.permissions && Object.keys(profile.permissions).length > 0;
-    const effectivePermissions = !isStudent
+    const effectivePermissions = (!isStudent && !actorIsDeveloper)
       ? (hasExplicitPerms ? profile.permissions : this._defaultPermissionsForRole(resolvedRole))
       : {};
     const accessScope = profile?.accessScope || {
@@ -115,7 +128,8 @@ const AccountProvisioning = {
       subjects: Array.isArray(profile?.subjectSpecialty) ? profile.subjectSpecialty : []
     };
     /* الصلاحيات تُبنى من تكليفات الحساب؛ وحساب جديد بلا تكليف يأخذ أساس دوره وحده */
-    const authProjection = (!isStudent && isActiveFlag && typeof AuthorizationEngine !== 'undefined' && AuthorizationEngine.projectForRules)
+    const authProjection = (!isStudent && !actorIsDeveloper && isActiveFlag
+      && typeof AuthorizationEngine !== 'undefined' && AuthorizationEngine.projectForRules)
       ? AuthorizationEngine.projectForRules(
           Array.isArray(profile?.roleAssignments) ? profile.roleAssignments : [],
           { baseRole: resolvedRole }
@@ -165,8 +179,10 @@ const AccountProvisioning = {
         }
 
         const now = serverTimestamp();
-        const adminRoles = Array.isArray(profile?.adminRole) ? [...profile.adminRole] : [];
-        if (['priest', 'service_manager', 'assistant_service_manager'].includes(resolvedRole) && !adminRoles.includes(resolvedRole)) {
+        const adminRoles = actorIsDeveloper
+          ? []
+          : (Array.isArray(profile?.adminRole) ? [...profile.adminRole] : []);
+        if (!actorIsDeveloper && ['service_manager', 'assistant_service_manager'].includes(resolvedRole) && !adminRoles.includes(resolvedRole)) {
           adminRoles.unshift(resolvedRole);
         }
 
@@ -210,6 +226,12 @@ const AccountProvisioning = {
           createdAt: now,
           updatedAt: now
         };
+        if (actorIsDeveloper) {
+          baseProfileData.permissions = {};
+          baseProfileData.adminRole = [];
+          baseProfileData.roleAssignments = [];
+          baseProfileData.delegatedPermissions = [];
+        }
         if (resolvedRole === 'service_manager' || resolvedRole === 'assistant_service_manager') {
           baseProfileData.assignmentType = resolvedAssignmentType;
           baseProfileData.assignmentStartAt = now;

@@ -479,6 +479,19 @@ async function saveNewStudent() {
       addedAt: new Date().toISOString()
     };
 
+    /* تسجيل الترم الأول مفتاحه (الدارس، الترم): كتابه يُقرأ من تسجيله لا من الدفعة */
+    if (typeof EnrollmentModel !== 'undefined' && typeof EnrollmentModel.bootstrapStudent === 'function') {
+      const enrolled = EnrollmentModel.bootstrapStudent(student, {
+        termId: student.enrolmentTermId,
+        book: student.studyBook,
+        at: student.enrollmentDate,
+        status: 'نشط'
+      });
+      student.enrollments = enrolled.enrollments;
+      student.bookAttempts = enrolled.bookAttempts;
+      EnrollmentModel.assertStudent({}, { enrollments: student.enrollments, academicTerms: student.academicTerms });
+    }
+
     const created = await AccountProvisioning.createAccount({
       accountType: 'student', name, email, profileId: code, profile: student
     });
@@ -819,13 +832,39 @@ async function updateStudentData(id) {
     const lastAttempt = bookAttempts[bookAttempts.length - 1];
     if (!lastAttempt || lastAttempt.trainingYear !== updates.trainingYear || lastAttempt.studyBook !== updates.studyBook || (['راسب', 'مستكمل'].includes(existingStudent.status) && lastAttempt.status !== existingStudent.status)) {
       const sameBookAttempts = bookAttempts.filter(attempt => attempt.trainingYear === updates.trainingYear && attempt.studyBook === updates.studyBook);
-      bookAttempts.push({
-        id: createAcademicRecordId('book-attempt'), type: 'book-attempt', studentId: id,
-        trainingYear: updates.trainingYear, studyBook: updates.studyBook,
-        attemptNumber: sameBookAttempts.length + 1, status: updates.status, createdAt: now
-      });
+      const repeatingBook = Boolean(lastAttempt)
+        && (String(lastAttempt.studyBook || '') === String(updates.studyBook || '') || ['راسب', 'مستكمل'].includes(existingStudent.status));
+      if (repeatingBook && typeof EnrollmentModel !== 'undefined' && typeof EnrollmentModel.repeatBook === 'function') {
+        /* الإعادة تفتح محاولة جديدة والقديمة تبقى «راسب» كاملة بإصدارها */
+        const repeated = EnrollmentModel.repeatBook({
+          ...existingStudent,
+          id,
+          bookAttempts,
+          enrollments: Array.isArray(existingStudent.enrollments) ? existingStudent.enrollments : []
+        }, {
+          termId: existingStudent.enrolmentTermId || (typeof AppData !== 'undefined' && AppData.settings?.activeTermId) || '',
+          book: updates.studyBook,
+          reason: `إعادة الكتاب (${existingStudent.status || 'مستكمل'})`,
+          decidedBy: State.currentUser?.data?.name || '',
+          at: now,
+          trainingYear: updates.trainingYear
+        });
+        if (repeated.ok) {
+          updates.bookAttempts = repeated.attempts;
+          updates.enrollments = repeated.enrollments;
+        }
+      }
+      if (!Array.isArray(updates.bookAttempts)) {
+        bookAttempts.push({
+          id: createAcademicRecordId('book-attempt'), type: 'book-attempt', studentId: id,
+          trainingYear: updates.trainingYear, studyBook: updates.studyBook,
+          attemptNumber: sameBookAttempts.length + 1, status: updates.status, version: 1, createdAt: now
+        });
+        updates.bookAttempts = bookAttempts;
+      }
+    } else {
+      updates.bookAttempts = bookAttempts;
     }
-    updates.bookAttempts = bookAttempts;
     const history = Array.isArray(existingStudent.academicRecords) ? [...existingStudent.academicRecords] : [];
     if (previousTrainingYear !== updates.trainingYear || previousBook !== updates.studyBook || existingStudent.status !== updates.status || (existingStudent.status !== 'خريج' && updates.status === 'خريج')) {
       history.push({
@@ -860,6 +899,20 @@ async function updateStudentData(id) {
           updatedAt: new Date().toISOString()
         });
         updates.academicAttempts = attempts;
+      }
+    }
+    /* تغيير الكتاب يدويًا يحدّث تسجيل الترم النشط، فالكتاب يُقرأ من التسجيل */
+    if (typeof EnrollmentModel !== 'undefined' && typeof EnrollmentModel.syncEnrollmentBook === 'function') {
+      if (selectedBook && selectedBook !== previousBook) {
+        const activeTermId = existingStudent.enrolmentTermId || (typeof AppData !== 'undefined' && AppData.settings?.activeTermId) || '';
+        if (activeTermId) {
+          const synced = EnrollmentModel.syncEnrollmentBook({
+            ...existingStudent,
+            id,
+            enrollments: Array.isArray(updates.enrollments) ? updates.enrollments : existingStudent.enrollments
+          }, activeTermId, selectedBook, { at: now });
+          if (synced.ok) updates.enrollments = synced.enrollments;
+        }
       }
     }
     await DB.updateStudent(id, updates);
@@ -1203,10 +1256,10 @@ function openStudentFile(id, requestedTab) {
       ${termDailyNotes.length ? `<span class="badge ${coreEligible && noteMonths.length >= 3 ? 'badge-success' : 'badge-danger'}">${coreEligible && noteMonths.length >= 3 ? 'النوتة مستوفاة' : 'النوتة غير مستوفاة حاليًا'}</span>` : '<span class="badge">لم تُسجَّل بعد</span>'}
       <div class="table-wrap mt-2"><table><thead><tr><th>البند</th><th>الإجمالي</th><th>الأشهر المسجلة</th><th>النسبة</th></tr></thead><tbody>${spiritualStats.map(stat => { const recorded = Number(stat.total || 0) > 0 || (stat.monthCounts || []).length > 0; return `<tr><td>${spiritualLabels[stat.key]}</td><td>${recorded ? stat.total : '—'}</td><td>${stat.monthCounts.join(' / ') || '—'}</td><td>${recorded ? `${stat.percent}%` : '—'}</td></tr>`; }).join('')}</tbody></table></div>
       ${(() => {
-        if (typeof TermPerformance === 'undefined' || typeof renderSpiritualMonthlyTable !== 'function') return '';
+        if ((typeof ResultEngine === 'undefined' || typeof ResultEngine.resultView !== 'function') || typeof renderSpiritualMonthlyTable !== 'function') return '';
         try {
-          const performance = TermPerformance.calculate(student, TermPerformance.currentTermId());
-          const monthly = performance?.spiritual?.monthlyMinimum;
+          const resolved = ResultEngine.resultView(student, TermPerformance.currentTermId(), { withLive: true });
+          const monthly = resolved.view.sections?.spiritual?.monthly || null;
           const monthlyTable = monthly ? renderSpiritualMonthlyTable(monthly) : '';
           return monthlyTable ? `<div class="section-header mt-2">نسبة كل شهر (محفوظة)</div>${monthlyTable}` : '';
         } catch (error) { return ''; }

@@ -18,7 +18,7 @@ const SettingsDraft = (() => {
     approved: 'معتمد',
     rejected: 'مرفوض'
   };
-  const PROPOSER_ROLES = ['assistant_service_manager', 'service_manager', 'priest', 'dev'];
+  const PROPOSER_ROLES = ['assistant_service_manager', 'service_manager', 'priest'];
 
   /* معرّف الحساب: كائن المستخدم في التطبيق لا يحمل uid دائمًا، والقواعد تقارن
      به، فنقرأه من كل مكان ممكن بدل أن يُرفض الطلب بلا سبب ظاهر. */
@@ -28,7 +28,7 @@ const SettingsDraft = (() => {
     || ''
   );
   const roleOf = user => String(user?.role || user?.data?.role || '');
-  const isPriest = user => roleOf(user) === 'priest' || roleOf(user) === 'dev';
+  const isPriest = user => roleOf(user) === 'priest';
   const isManager = user => roleOf(user) === 'service_manager';
   const isAssistant = user => roleOf(user) === 'assistant_service_manager';
 
@@ -38,11 +38,70 @@ const SettingsDraft = (() => {
     return String(proposerRole) === 'assistant_service_manager' ? STATUS.pendingManager : STATUS.pendingPriest;
   }
 
-  const canPropose = user => PROPOSER_ROLES.includes(roleOf(user));
-  const canForward = user => isManager(user) || isPriest(user);
-  const canDecide = user => isPriest(user);
+  const isDev = user => ['dev', 'developer'].includes(roleOf(user));
+  const canPropose = user => !isDev(user) && PROPOSER_ROLES.includes(roleOf(user))
+    && (roleOf(user) !== 'assistant_service_manager' || (typeof SettingsRegistry !== 'undefined' && typeof SettingsRegistry.canProposeKey === 'function'
+      ? SettingsRegistry.canProposeKey('centerName', user) || SettingsRegistry.canProposeKey('successPolicy', user)
+      : false));
+  const canForward = user => !isDev(user) && (isManager(user) || isPriest(user));
+  const canDecide = user => !isDev(user) && isPriest(user);
 
   const drafts = () => (typeof AppData !== 'undefined' && Array.isArray(AppData.settingsDrafts) ? AppData.settingsDrafts : []);
+
+  /* اقتراح أحدث على المفتاح نفسه: لا يُعتمد القديم قبل البت في الأحدث */
+  function newerSibling(draft) {
+    if (!draft) return null;
+    return drafts().find(item => item
+      && String(item.id) !== String(draft.id)
+      && String(item.key) === String(draft.key)
+      && [STATUS.pendingManager, STATUS.pendingPriest].includes(item.status)
+      && String(item.proposedAt || '') > String(draft.proposedAt || '')) || null;
+  }
+  const conflictOf = draft => {
+    const newer = newerSibling(draft);
+    return newer ? { code: 'newer_request', requestId: newer.id, message: 'يوجد اقتراح أحدث لنفس الإعداد لم يُبتّ فيه بعد — بتّ في الأحدث أولًا.' } : null;
+  };
+  function formatValue(value) {
+    if (value === undefined || value === null || value === '') return '—';
+    if (typeof value === 'object') {
+      try { return JSON.stringify(value).slice(0, 160); } catch (_) { return '—'; }
+    }
+    return String(value).slice(0, 160);
+  }
+  function studentCountFor(draft) {
+    const list = (typeof AppData !== 'undefined' && Array.isArray(AppData.students)) ? AppData.students : [];
+    const book = String(draft?.scope || '').trim();
+    const inactive = ['منسحب', 'غير نشط', 'متخرج', 'خريج'];
+    return list.filter(s => s && !s.archived && !inactive.includes(String(s.status || '')) && (!book || String(s.studyBook || '') === book)).length;
+  }
+  function impactOf(draft) {
+    const affects = affectsOf(draft?.key);
+    const out = [];
+    if (affects.includes('students')) out.push({ label: 'الدارسون المتأثرون', value: `${studentCountFor(draft)} دارس` });
+    if (affects.includes('servants')) out.push({ label: 'الخدام', value: 'كل الخدام' });
+    const others = affects.filter(item => !['students', 'servants'].includes(item));
+    if (others.length) out.push({ label: 'الأثر', value: others.join('، ') });
+    if (!out.length) out.push({ label: 'الأثر', value: 'إعداد تشغيلي أو شكلي' });
+    return out;
+  }
+  function describeDraft(draft) {
+    const key = draft?.key || '';
+    const entry = (typeof SettingsRegistry !== 'undefined' && SettingsRegistry.get) ? SettingsRegistry.get(key) : null;
+    const before = (typeof AppData !== 'undefined' && AppData && AppData.settings) ? AppData.settings[key] : undefined;
+    const type = entry?.scope === 'term' ? 'إعداد ترم' : (entry?.kind === 'structure' ? 'بنية أو قوائم' : 'إعداد عام');
+    return {
+      key,
+      label: draft?.label || (entry && entry.label) || key,
+      type,
+      before,
+      after: draft?.value,
+      reason: draft?.reason || '',
+      status: draft?.status,
+      statusLabel: STATUS_LABELS[draft?.status] || draft?.status || '',
+      impact: impactOf(draft),
+      conflict: conflictOf(draft)
+    };
+  }
 
   /* الطلبات التي تخص هذا المستخدم الآن: الأمين يرى ما يحتاج تحويلًا، والأب الكاهن
      يرى ما وصل إليه، وصاحب الاقتراح يرى اقتراحه في كل حالاته. */
@@ -171,6 +230,9 @@ const SettingsDraft = (() => {
     if (typeof SettingsRegistry === 'undefined' || !SettingsRegistry.get(key)) {
       throw new Error(`مفتاح إعدادات غير معرّف في السجل: ${key}`);
     }
+    if (typeof SettingsRegistry.canProposeKey === 'function' && !SettingsRegistry.canProposeKey(key, user)) {
+      throw new Error(`لا تملك صلاحية اقتراح تعديل «${SettingsRegistry.get(key).label || key}».`);
+    }
     const check = SettingsRegistry.validate(key, value);
     if (check && check.ok === false) throw new Error(check.message || 'قيمة غير صالحة.');
     const entry = SettingsRegistry.get(key);
@@ -225,6 +287,8 @@ const SettingsDraft = (() => {
     const draft = drafts().find(item => String(item.id) === String(id));
     if (!draft) throw new Error('الطلب غير موجود.');
     if (draft.status !== STATUS.pendingPriest) throw new Error('لا يُعتمد طلب لم يصل إلى الأب الكاهن بعد.');
+    const newer = newerSibling(draft);
+    if (newer) throw new Error('يوجد اقتراح أحدث لنفس الإعداد لم يُبتّ فيه بعد؛ راجع الأحدث قبل اعتماد القديم.');
     const patch = {};
     patch[draft.key] = draft.value;
     if (typeof DB === 'undefined' || typeof DB.setSettingsConfirmed !== 'function') throw new Error('مخزن الإعدادات غير متاح.');
@@ -272,35 +336,127 @@ const SettingsDraft = (() => {
   }
 
   /* ---------------- الواجهة ---------------- */
+  function statusBadge(status) {
+    const state = (typeof ValueState !== 'undefined' && typeof ValueState.stateOfSettingsDraft === 'function')
+      ? ValueState.stateOfSettingsDraft(status) : null;
+    if (state && typeof UI !== 'undefined' && typeof UI.valueBadge === 'function') return UI.valueBadge({ state });
+    const label = STATUS_LABELS[status] || status || '';
+    return `<span class="chip gold">${typeof Helpers !== 'undefined' ? Helpers.escapeHtml(label) : label}</span>`;
+  }
   function renderPanel(user) {
     const items = pendingFor(user);
     const esc = value => (typeof Helpers !== 'undefined' ? Helpers.escapeHtml(value) : String(value ?? ''));
     const rows = items.map(item => {
+      const info = describeDraft(item);
       const actions = [];
       if (item.status === STATUS.pendingManager && canForward(user)) {
-        actions.push(`<button type="button" class="btn btn-sm btn-primary" onclick="SettingsDraft.forward('${esc(item.id)}')">حوّل للأب الكاهن</button>`);
+        actions.push(`<button type="button" class="btn btn-sm btn-primary" onclick="SettingsDraft.handleForward('${esc(item.id)}')">حوّل للأب الكاهن</button>`);
       }
       if (item.status === STATUS.pendingPriest && canDecide(user)) {
-        actions.push(`<button type="button" class="btn btn-sm btn-primary" onclick="SettingsDraft.approve('${esc(item.id)}')">اعتماد</button>`);
-        actions.push(`<button type="button" class="btn btn-sm btn-outline" onclick="SettingsDraft.reject('${esc(item.id)}')">رفض</button>`);
+        if (info.conflict) {
+          actions.push(`<span class="approval-conflict" role="note">⛔ ${esc(info.conflict.message)}</span>`);
+        } else {
+          actions.push(`<button type="button" class="btn btn-sm btn-primary" onclick="SettingsDraft.handleDecision('${esc(item.id)}','approved')">✅ اعتماد</button>`);
+        }
+        actions.push(`<button type="button" class="btn btn-sm btn-outline approval-danger" onclick="SettingsDraft.handleDecision('${esc(item.id)}','rejected')">⛔ رفض مع سبب</button>`);
       }
+      const impact = (info.impact || []).map(row => `${esc(row.label)}: ${esc(row.value)}`).join(' · ');
       /* اسم الإعداد بالعربية وحده: المفتاح التقني يبقى في السجل، لا على الشاشة */
       return `<tr>
-        <td>${esc(item.label || item.key)}</td>
-        <td>${esc(typeof item.value === 'object' ? JSON.stringify(item.value) : String(item.value))}</td>
+        <td>
+          <div class="nm">${esc(item.label || item.key)}</div>
+          <small class="text-muted">${esc(info.type || '')}</small>
+        </td>
+        <td>
+          <div class="sd-diff"><span class="diff-before">${esc(formatValue(info.before))}</span> <span class="diff-arrow">←</span> <strong class="diff-after">${esc(formatValue(info.after))}</strong></div>
+        </td>
+        <td>${esc(info.reason || '—')}</td>
+        <td><small>${impact}</small></td>
         <td>${esc(item.proposedBy || '—')}<br><small class="text-muted">${esc(roleLabel(item.proposedByRole))}</small></td>
-        <td>${esc(STATUS_LABELS[item.status] || item.status)}</td>
-        <td>${actions.join(' ') || '—'}</td>
+        <td>${statusBadge(item.status)}</td>
+        <td><div class="table-actions">${actions.join(' ') || '—'}</div></td>
       </tr>`;
     }).join('');
     const body = items.length
-      ? `<div class="table-wrap"><table class="table-responsive-cards"><thead><tr><th>الإعداد</th><th>القيمة المقترحة</th><th>اقترحه</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : '<div class="empty-state">لا طلبات تعديل إعدادات.</div>';
+      ? `<div class="table-wrap"><table class="table-responsive-cards approval-table"><thead><tr><th>الإعداد</th><th>قبل ← بعد</th><th>السبب</th><th>الأثر</th><th>اقترحه</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<div class="empty-state">✅ لا طلبات تعديل إعدادات معلّقة.</div>';
     return `<div class="card mb-2" id="settingsDraftPanel">
       <div class="card-title">🛡️ تعديلات الإعدادات بانتظار قرار</div>
       <div class="gold-line"></div>
       ${body}
     </div>`;
+  }
+
+  /* قرار من نافذة واحدة: الفروقات والأثر ظاهرة قبل التأكيد، والرفض لا يمر بلا سبب */
+  let _pendingDecision = null;
+  function handleForward(id) {
+    const user = (typeof State !== 'undefined') ? State.currentUser : null;
+    if (!canForward(user)) { if (typeof showToast === 'function') showToast('تحويل الطلب لأمين الخدمة أو الأب الكاهن وحده.', 'error'); return; }
+    Promise.resolve(forward(id))
+      .then(() => {
+        if (typeof showToast === 'function') showToast('↪️ تم تحويل الطلب إلى الأب الكاهن');
+        if (typeof renderApp === 'function') renderApp();
+      })
+      .catch(error => { if (typeof showToast === 'function') showToast(error?.message || 'تعذّر تحويل الطلب', 'error'); });
+  }
+  async function applyDecision(id, decision, note) {
+    try {
+      if (decision === 'approved') await approve(id, note);
+      else await reject(id, note);
+      if (typeof closeModal === 'function') closeModal();
+      if (typeof showToast === 'function') showToast(decision === 'approved' ? '✅ اعتُمد تعديل الإعداد' : '⛔ رُفض طلب تعديل الإعداد');
+      if (typeof renderApp === 'function') renderApp();
+    } catch (error) {
+      if (typeof showToast === 'function') showToast(error?.message || 'تعذّر تسجيل القرار', 'error');
+    }
+  }
+  function confirmDecision() {
+    const pending = _pendingDecision;
+    _pendingDecision = null;
+    if (!pending) return;
+    const note = String(document.getElementById('sdDecisionNote')?.value || '').trim();
+    if (pending.decision === 'rejected' && !note) {
+      if (typeof showToast === 'function') showToast('سبب الرفض إلزامي', 'error');
+      _pendingDecision = pending;
+      return;
+    }
+    applyDecision(pending.id, pending.decision, note);
+  }
+  function handleDecision(id, decision) {
+    const user = (typeof State !== 'undefined') ? State.currentUser : null;
+    if (!canDecide(user)) { if (typeof showToast === 'function') showToast('اعتماد تغيير الإعدادات للأب الكاهن وحده.', 'error'); return; }
+    const draft = drafts().find(item => String(item.id) === String(id));
+    if (!draft) { if (typeof showToast === 'function') showToast('الطلب غير موجود.', 'error'); return; }
+    if (decision === 'approved' && newerSibling(draft)) {
+      if (typeof showToast === 'function') showToast('يوجد اقتراح أحدث لنفس الإعداد لم يُبتّ فيه بعد؛ راجع الأحدث قبل اعتماد القديم.', 'error');
+      return;
+    }
+    if (typeof showModal !== 'function' || typeof document === 'undefined') {
+      const note = (typeof prompt === 'function' ? (prompt(decision === 'rejected' ? 'سبب الرفض (إلزامي):' : 'ملاحظة الاعتماد (اختيارية):') || '') : '');
+      if (decision === 'rejected' && !String(note).trim()) {
+        if (typeof showToast === 'function') showToast('سبب الرفض إلزامي', 'error');
+        return;
+      }
+      applyDecision(id, decision, note);
+      return;
+    }
+    _pendingDecision = { id, decision };
+    const info = describeDraft(draft);
+    const impact = (info.impact || []).map(row => `<span class="badge badge-info">${Helpers.escapeHtml(row.label)}: ${Helpers.escapeHtml(row.value)}</span>`).join(' ');
+    showModal(`<h3>${decision === 'approved' ? '✅ اعتماد تعديل الإعداد' : '⛔ رفض تعديل الإعداد مع سبب'}</h3>
+      <div class="approval-modal-meta">
+        <div><strong>${Helpers.escapeHtml(info.label)}</strong> <small class="text-muted">(${Helpers.escapeHtml(info.type)})</small></div>
+        <div class="sd-diff mt-1"><span class="diff-before">${Helpers.escapeHtml(formatValue(info.before))}</span> <span class="diff-arrow">←</span> <strong class="diff-after">${Helpers.escapeHtml(formatValue(info.after))}</strong></div>
+        ${info.reason ? `<div class="mt-1"><small>سبب الاقتراح: ${Helpers.escapeHtml(info.reason)}</small></div>` : ''}
+        <div class="mt-1">${impact}</div>
+        <div class="mt-1"><small>مقترح من: ${Helpers.escapeHtml(draft.proposedBy || '—')} (${Helpers.escapeHtml(roleLabel(draft.proposedByRole))})</small></div>
+      </div>
+      <div class="form-group mt-2"><label>${decision === 'rejected' ? 'سبب الرفض (إلزامي)' : 'ملاحظة الاعتماد (اختيارية)'}</label>
+        <textarea id="sdDecisionNote" class="form-control" rows="3" placeholder="${decision === 'rejected' ? 'اكتب سببًا واضحًا لصاحب الاقتراح' : 'ملاحظة تُسجَّل مع القرار'}"></textarea></div>
+      <div class="modal-actions mt-2">
+        <button type="button" class="btn ${decision === 'approved' ? 'btn-primary' : 'btn-danger'}" onclick="SettingsDraft.confirmDecision()">${decision === 'approved' ? 'تأكيد الاعتماد' : 'تأكيد الرفض'}</button>
+        <button type="button" class="btn btn-outline" onclick="closeModal()">إلغاء</button>
+      </div>`);
   }
 
   /* طلب تعديل من أي شاشة إعدادات: اختيار المفتاح، القيمة المقترحة، والسبب.
@@ -311,7 +467,8 @@ const SettingsDraft = (() => {
     if (typeof showModal !== 'function' || typeof SettingsRegistry === 'undefined') return false;
     const keys = SettingsRegistry.keys().filter(key => {
       const entry = SettingsRegistry.get(key);
-      return entry && !(Array.isArray(entry.editableBy) && entry.editableBy.includes('system'));
+      return entry && !(Array.isArray(entry.editableBy) && entry.editableBy.includes('system'))
+        && (typeof SettingsRegistry.canProposeKey !== 'function' || SettingsRegistry.canProposeKey(key, user));
     });
     const options = keys.map(key => {
       const entry = SettingsRegistry.get(key);
@@ -358,19 +515,19 @@ const SettingsDraft = (() => {
     if (!user) throw new Error('لا مستخدم حالي.');
     /* السجل يحكم من يعدّل المفتاح: يُفحص قبل المسارين، فلا يمر مفتاح محجوز على الكاهن */
     const entry = (typeof SettingsRegistry !== 'undefined') ? SettingsRegistry.get(key) : null;
-    if (entry && typeof SettingsRegistry.canEdit === 'function' && !SettingsRegistry.canEdit(key, user)) {
-      throw new Error(`لا تملك صلاحية تعديل «${entry.label || key}».`);
-    }
-    if (canDecide(user)) {
+    if (!entry) throw new Error(`مفتاح إعدادات غير معرّف في السجل: ${key}`);
+    if (canDecide(user) && SettingsRegistry.canEdit(key, user)) {
       if (typeof DB === 'undefined' || typeof DB.setSettingsConfirmed !== 'function') throw new Error('مخزن الإعدادات غير متاح.');
       await DB.setSettingsConfirmed({ [key]: value });
       return { mode: 'direct' };
     }
-    if (!canPropose(user)) throw new Error('لا تملك صلاحية تعديل الإعدادات.');
+    if (!canPropose(user) || (typeof SettingsRegistry.canProposeKey === 'function' && !SettingsRegistry.canProposeKey(key, user))) {
+      throw new Error(`لا تملك صلاحية تعديل «${entry.label || key}».`);
+    }
     const draft = await propose({ key, value, reason });
     return { mode: 'draft', draft };
   }
 
   return {
-    approvalRecipients, studentsPool, servantsPool, termRunning, affectsOf, COLLECTION, STATUS, STATUS_LABELS, route, canPropose, canForward, canDecide, pendingFor, propose, forward, approve, reject, submit, renderPanel, openProposeModal, submitProposal };
+    approvalRecipients, studentsPool, servantsPool, termRunning, affectsOf, COLLECTION, STATUS, STATUS_LABELS, route, canPropose, canForward, canDecide, pendingFor, newerSibling, conflictOf, describeDraft, impactOf, handleForward, handleDecision, confirmDecision, propose, forward, approve, reject, submit, renderPanel, openProposeModal, submitProposal };
 })();

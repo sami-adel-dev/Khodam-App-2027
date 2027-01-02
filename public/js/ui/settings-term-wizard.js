@@ -417,6 +417,10 @@ const TermWizard = (() => {
       const current = TermSettings.currentVersion(id);
       const label = status === 'approved' ? 'معتمد' : status === 'change_pending' ? 'تعديل بانتظار الاعتماد'
         : status === 'draft' ? 'مسودة' : status === 'scheduled' ? 'معتمد — يبدأ لاحقًا' : status === 'locked' ? 'مقفل' : 'لم يُسجَّل';
+      const fallbackBadge = `<span class="badge ${status === 'approved' ? 'badge-success' : status === 'draft' || status === 'change_pending' ? 'badge-warning' : 'badge-info'}">${esc(label)}</span>`;
+      const stateBadge = (typeof UI !== 'undefined' && typeof UI.termStateBadge === 'function')
+        ? UI.termStateBadge(id, fallbackBadge)
+        : fallbackBadge;
       const action = mayEdit()
         ? `<button type="button" class="btn btn-gold btn-sm" onclick="TermWizard.start('${esc(id)}')">${draft ? 'كمّل المسودة المفتوحة' : (current ? 'إصدار جديد بالمعالج' : 'إعداد الترم')}</button>`
         : '<span class="text-muted">—</span>';
@@ -425,7 +429,7 @@ const TermWizard = (() => {
         <td>${esc(term.studyBook || '—')}</td>
         <td>${esc(term.termLabel || term.term || '—')}</td>
         <td>${esc(term.startDate || '—')}</td>
-        <td><span class="badge ${status === 'approved' ? 'badge-success' : status === 'draft' || status === 'change_pending' ? 'badge-warning' : 'badge-info'}">${esc(label)}</span></td>
+        <td>${stateBadge}</td>
         <td>${action}${openDraft}</td>
       </tr>`;
     }).join('');

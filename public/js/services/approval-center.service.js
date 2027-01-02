@@ -405,6 +405,15 @@ const ApprovalCenter = (() => {
     if ((decision === 'rejected' || decision === 'returned') && !String(reason || '').trim()) {
       throw new Error('يجب إدخال سبب واضح عند الرفض أو الإعادة للمراجعة.');
     }
+    /* تغيير بعد بدء الترم لا يُعتمد بلا سبب مكتوب: إما في الطلب أو مع القرار */
+    if (decision === 'approved' && isPostTermStartChange(req)
+      && !String(reason || '').trim() && !changeReasonOf(req)) {
+      throw new Error('تغيير بعد بدء الترم يتطلب سبب تغيير مكتوبًا قبل الاعتماد.');
+    }
+    if (decision === 'approved') {
+      const conflict = findConflict(req);
+      if (conflict) throw new Error(conflict.message);
+    }
     if (decision === 'approved' && currentDataSnapshot !== null) {
       const currentHash = computePayloadHash(currentDataSnapshot);
       if (currentHash !== req.submittedHash) {
@@ -645,32 +654,290 @@ const ApprovalCenter = (() => {
     };
   }
 
+  /* ---------------- الطبقة الثالثة: تصنيف الطلب وفروقه وأثره ---------------- */
+  const TYPE_META = {
+    term_settings_midterm: { label: 'إعدادات الترم', icon: '📅' },
+    exam_schedule: { label: 'جداول الامتحانات', icon: '🗓️' },
+    spiritual_note_monthly: { label: 'النوتة الروحية', icon: '📔' },
+    graduation: { label: 'التخرج', icon: '🎓' },
+    student_completion: { label: 'اعتماد النتيجة', icon: '📘' },
+    correction_request: { label: 'طلب تصحيح', icon: '✏️' },
+    exception_case: { label: 'حالة استثنائية', icon: '⚖️' },
+    exam_result: { label: 'نتائج الامتحانات', icon: '📝' },
+    coursework_batch: { label: 'أعمال السنة', icon: '⚡' },
+    general: { label: 'طلب عام', icon: '📋' }
+  };
+  const REQUESTER_ROLE_LABELS = {
+    priest: 'الأب الكاهن', dev: 'مطوّر', developer: 'مطوّر',
+    service_manager: 'أمين الخدمة', assistant_service_manager: 'الأمين المساعد',
+    servant: 'خادم', admin: 'إدارة'
+  };
+  const escHtml = value => (typeof Helpers !== 'undefined' && typeof Helpers.escapeHtml === 'function' ? Helpers.escapeHtml(value) : String(value ?? ''));
+  const dateLabelOf = value => (value && typeof DateFmt !== 'undefined' ? DateFmt.arabic(value) : '');
+  const todayIso = () => new Date().toISOString().slice(0, 10);
+
+  function typeMeta(request) {
+    const key = String(request?.operationType || 'general');
+    return { key, ...(TYPE_META[key] || TYPE_META.general) };
+  }
+  function roleLabelOf(request) {
+    const raw = request?.requesterRoleLabel || request?.requesterRole || '';
+    return REQUESTER_ROLE_LABELS[String(raw).toLowerCase()] || raw || request?.senderUnit || 'مقدّم الطلب';
+  }
+  function effectiveDateOf(request) {
+    const snap = request?.payloadSnapshot || {};
+    const target = request?.targetRef || {};
+    const direct = snap.effectiveDate || snap.effectiveFrom || snap.applyFrom || snap.startDate || target.effectiveDate || request?.effectiveDate || '';
+    if (direct) return String(direct).slice(0, 10);
+    /* لجدول الامتحانات: أول يوم في الجدول هو تاريخ السريان */
+    const days = Array.isArray(snap.days) ? snap.days : [];
+    const dates = days.map(day => String(typeof day === 'string' ? day : (day?.date || '')).slice(0, 10)).filter(Boolean).sort();
+    return dates[0] || '';
+  }
+  function changeReasonOf(request) {
+    const snap = request?.payloadSnapshot || {};
+    return String(snap.changeReason || snap.reason || request?.changeReason || request?.reason || '').trim();
+  }
+  /* تغيير بعد بدء الترم: إعدادات ترم بدأ أو إصدار لاحق على إصدار معتمد */
+  function isPostTermStartChange(request) {
+    const type = String(request?.operationType || '');
+    const snap = request?.payloadSnapshot || {};
+    const version = Number(snap.version || request?.targetRef?.version || 0);
+    if (type === 'term_settings_midterm') return snap.midTermChange !== false || version > 1;
+    if (type === 'exam_schedule') return Boolean(snap.midTermChange) || version > 1;
+    return false;
+  }
+  function daysBetween(fromIso, toIso) {
+    const a = Date.parse(`${String(fromIso || '').slice(0, 10)}T00:00:00Z`);
+    const b = Date.parse(`${String(toIso || '').slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    return Math.round((b - a) / 86400000);
+  }
+  function urgencyOf(request) {
+    const today = todayIso();
+    const effective = effectiveDateOf(request);
+    if (effective) {
+      const diff = daysBetween(today, effective);
+      if (diff !== null) {
+        if (diff < 0) return { key: 'urgent', label: 'عاجل', tone: 'bad', note: 'تاريخ السريان فات — يحتاج قرارًا الآن' };
+        if (diff <= 3) return { key: 'urgent', label: 'عاجل', tone: 'bad', note: diff === 0 ? 'يسري اليوم' : `يسري خلال ${diff} يوم` };
+        if (diff <= 7) return { key: 'soon', label: 'قريب', tone: 'warn', note: `يسري خلال ${diff} يوم` };
+        return { key: 'normal', label: 'عادي', tone: '', note: `يسري في ${effective}` };
+      }
+    }
+    const age = daysBetween(String(request?.submittedAt || '').slice(0, 10), today);
+    if (age !== null && age >= 3) return { key: 'urgent', label: 'عاجل', tone: 'bad', note: `معلّق منذ ${age} يوم` };
+    if (age !== null && age >= 1) return { key: 'soon', label: 'قريب', tone: 'warn', note: `معلّق منذ ${age} يوم` };
+    return { key: 'normal', label: 'عادي', tone: '', note: 'أُرسل اليوم' };
+  }
+  function scopeOf(request) {
+    const type = String(request?.operationType || '');
+    const snap = request?.payloadSnapshot || {};
+    const target = request?.targetRef || {};
+    const version = Number(snap.version || target.version || 0);
+    if (type === 'term_settings_midterm' || target.collection === 'termSettings') {
+      return { kind: 'term', termId: String(snap.termId || target.termId || ''), bookId: '', version };
+    }
+    if (type === 'exam_schedule' || target.collection === 'examSchedules') {
+      return { kind: 'exam', termId: String(snap.termId || target.termId || ''), bookId: String(snap.bookId || target.bookId || ''), version };
+    }
+    return null;
+  }
+  /* منع التناقض: لا يُعتمد طلب قديم إذا اعتُمد إصدار أحدث على النطاق نفسه،
+     أو إذا وُجد طلب أحدث لنفس النطاق ما زال بانتظار القرار. */
+  function findConflict(request) {
+    const scope = scopeOf(request);
+    if (!scope || !scope.termId) return null;
+    let approvedNewer = null;
+    try {
+      if (scope.kind === 'term' && typeof TermSettings !== 'undefined' && typeof TermSettings.versionsFor === 'function') {
+        approvedNewer = (TermSettings.versionsFor(scope.termId) || []).find(v =>
+          Number(v.version) > scope.version && ['approved', 'change_pending', 'scheduled'].includes(String(v.status || '')));
+      } else if (scope.kind === 'exam' && scope.bookId && typeof ExamSchedule !== 'undefined' && typeof ExamSchedule.versionsFor === 'function') {
+        approvedNewer = (ExamSchedule.versionsFor(scope.termId, scope.bookId) || []).find(v =>
+          Number(v.version) > scope.version && String(v.status || '') === 'approved');
+      }
+    } catch (_) { approvedNewer = null; }
+    if (approvedNewer) {
+      return {
+        code: 'newer_approved', version: Number(approvedNewer.version || 0),
+        message: `اعتُمد إصدار أحدث (v${approvedNewer.version}) على النطاق نفسه؛ هذا الطلب أصبح قديمًا ولا يُعتمد.`
+      };
+    }
+    const list = typeof AppData !== 'undefined' ? (AppData.approvalRequests || []) : [];
+    const newer = list.find(other => {
+      if (!other || String(other.id) === String(request.id)) return false;
+      if (String(other.status) !== 'submitted') return false;
+      if (String(other.operationType) !== String(request.operationType)) return false;
+      const s = scopeOf(other);
+      if (!s || s.kind !== scope.kind || s.termId !== scope.termId || s.bookId !== scope.bookId) return false;
+      if (s.version > scope.version) return true;
+      return s.version === scope.version && String(other.submittedAt || '') > String(request.submittedAt || '');
+    });
+    if (newer) {
+      const s = scopeOf(newer);
+      return {
+        code: 'newer_request', requestId: newer.id, version: s.version,
+        message: `يوجد طلب أحدث (v${s.version}) على النطاق نفسه بانتظار القرار؛ بتّ في الأحدث أولًا.`
+      };
+    }
+    return null;
+  }
+  const FIELD_LABELS = {
+    attendancePercent: 'نسبة الحضور', examEntryPercent: 'نسبة دخول الامتحان', spiritualPercent: 'النوتة الروحية',
+    yearWorksPercent: 'أعمال السنة', totalWeeks: 'عدد أسابيع الترم', activeTermId: 'الترم النشط',
+    effectiveDate: 'تاريخ السريان', reason: 'السبب'
+  };
+  function labelForField(field) {
+    return FIELD_LABELS[field] || String(field || 'القيمة');
+  }
+  function formatCell(value) {
+    if (value === undefined || value === null || value === '') return '—';
+    if (Array.isArray(value)) return value.map(v => (typeof v === 'object' ? formatCell(v) : String(v))).join('، ');
+    if (typeof value === 'object') {
+      try { const text = JSON.stringify(value); return text.length > 140 ? `${text.slice(0, 137)}…` : text; } catch (_) { return '—'; }
+    }
+    return String(value);
+  }
+  /* جدول «قبل ← بعد»: قبل = القيمة المعتمدة السارية، بعد = القيمة المقترحة غير المعتمدة */
+  function diffRowsOf(request) {
+    const snap = request?.payloadSnapshot || {};
+    if (Array.isArray(snap.changes) && snap.changes.length) {
+      return snap.changes.map(change => ({
+        label: change.label || labelForField(change.field),
+        before: change.from ?? change.before ?? '',
+        after: change.to ?? change.after ?? ''
+      }));
+    }
+    const rows = [];
+    const add = (label, before, after) => { if (after !== undefined && after !== null && after !== '') rows.push({ label, before, after }); };
+    const type = String(request?.operationType || '');
+    if (type === 'exam_schedule') {
+      if (Array.isArray(snap.days) && snap.days.length) {
+        add('أيام الجدول', '—', snap.days.map(d => (typeof d === 'string' ? d : `${d.date || ''} ${d.label || d.subject || ''}`.trim())).join('، '));
+      }
+      const rowCount = Array.isArray(snap.rows) ? snap.rows.length : 0;
+      if (rowCount) add('صفوف الجدول', '—', rowCount);
+      if (snap.resits !== undefined) add('الإعادة', '—', snap.resits);
+      add('الإصدار', '—', snap.version);
+    } else if (type === 'spiritual_note_monthly') {
+      add('الشهر', '—', snap.month || request?.targetRef?.month);
+      add('عدد سجلات النوتة', '—', snap.count ?? (Array.isArray(snap.noteIds) ? snap.noteIds.length : ''));
+      add('الدارس', '—', snap.studentName || snap.studentId || request?.targetRef?.studentId);
+    } else if (type === 'graduation' || type === 'student_completion') {
+      add('الدارس', '—', snap.studentName || snap.studentId || request?.targetRef?.studentId || request?.targetRef?.id);
+      if (snap.cycle !== undefined) add('الدورة', '—', snap.cycle);
+      if (Array.isArray(snap.books)) add('الكتب المكتملة', '—', snap.books.map(b => (typeof b === 'string' ? b : (b.name || b.bookName || b.id || ''))).join('، '));
+      if (snap.resultStatus !== undefined) add('حالة النتيجة', '—', snap.resultStatus);
+    } else if (type === 'correction_request') {
+      add('المجال', '—', snap.area || request?.targetRef?.area);
+      add('ما يُصحَّح', '—', snap.what || '—');
+      add('الدارس', '—', snap.studentName || snap.studentId || request?.targetRef?.studentId);
+    } else if (type === 'exception_case') {
+      add('الدارس', '—', snap.name || snap.studentName || snap.studentId);
+      add('نسبة الحضور', '—', snap.attendancePercent !== undefined && snap.attendancePercent !== '' ? `${snap.attendancePercent}%` : '');
+      if (snap.eligible !== undefined) add('مؤهل للامتحان', '—', snap.eligible ? 'نعم' : 'لا');
+    } else if (type === 'exam_result' || type === 'coursework_batch') {
+      const ids = Array.isArray(snap.examIds) ? snap.examIds : (Array.isArray(snap.evaluationIds) ? snap.evaluationIds : (Array.isArray(snap.ids) ? snap.ids : []));
+      add('عدد السجلات', '—', ids.length);
+      if (snap.score !== undefined) add('الدرجة المقترحة', '—', snap.score);
+    }
+    if (!rows.length) add(request?.operationLabel || 'الطلب', '—', request?.operationLabel || request?.operationType || '');
+    return rows;
+  }
+  /* الأثر المتوقع: من يتأثر بهذا القرار وكم */
+  function impactOf(request) {
+    const snap = request?.payloadSnapshot || {};
+    const type = String(request?.operationType || '');
+    const rows = [];
+    const students = typeof AppData !== 'undefined' && Array.isArray(AppData.students)
+      ? AppData.students.filter(s => s && !s.archived && !['inactive', 'ملغي', 'ملغى', 'محذوف'].includes(String(s.status || '')))
+      : [];
+    const termId = String(snap.termId || request?.targetRef?.termId || '');
+    const studentsRow = () => {
+      if (type !== 'term_settings_midterm' && type !== 'exam_schedule') return null;
+      if (!students.length) return { label: 'الدارسون', value: 'غير متاح' };
+      if (termId && typeof AppData !== 'undefined' && Array.isArray(AppData.studentTerms)) {
+        const linked = AppData.studentTerms.filter(st => String(st?.termId || '') === termId);
+        if (linked.length) return { label: 'الدارسون في الترم', value: linked.length };
+      }
+      return { label: 'الدارسون', value: students.length };
+    };
+    if (type === 'term_settings_midterm' || type === 'exam_schedule') {
+      rows.push(studentsRow());
+      const bookId = request?.targetRef?.bookId || snap.bookId;
+      if (bookId) rows.push({ label: 'الكتاب', value: snap.studyBook || String(bookId) });
+      rows.push({ label: 'نوع الأثر', value: type === 'exam_schedule' ? 'جدول امتحانات يُنشر على دارسي الكتاب' : 'إعدادات تسري على الدارسين والخدمة' });
+    } else if (type === 'spiritual_note_monthly') {
+      rows.push({ label: 'سجلات النوتة', value: snap.count ?? (Array.isArray(snap.noteIds) ? snap.noteIds.length : '—') });
+      rows.push({ label: 'الشهر', value: snap.month || request?.targetRef?.month || '—' });
+    } else if (type === 'graduation' || type === 'student_completion') {
+      rows.push({ label: 'الدارس', value: snap.studentName || snap.studentId || request?.targetRef?.studentId || '—' });
+      rows.push({ label: 'الأثر', value: type === 'graduation' ? 'يتحول الدارس إلى خريج ويُحفظ سجل الخريج' : 'تُعتمد النتيجة ويُقفل الترم على الدارس' });
+    } else if (type === 'correction_request') {
+      rows.push({ label: 'السجل', value: `${snap.studentName || snap.studentId || '—'} — ${snap.termId || request?.targetRef?.termId || '—'}` });
+      rows.push({ label: 'الأثر', value: snap.area === 'spiritual_note' ? 'النوتة تُصحَّح من شاشة الأب الكاهن مباشرة' : 'يُفتح السجل للتصحيح ويعود للاعتماد بعد التعديل' });
+    } else if (type === 'exception_case') {
+      rows.push({ label: 'الدارس', value: snap.name || snap.studentName || snap.studentId || '—' });
+      rows.push({ label: 'الأثر', value: 'قرار مسجَّل في سجل التدقيق وإشعار لمقدّم الطلب' });
+    } else if (type === 'exam_result' || type === 'coursework_batch') {
+      const ids = Array.isArray(snap.examIds) ? snap.examIds : (Array.isArray(snap.evaluationIds) ? snap.evaluationIds : (Array.isArray(snap.ids) ? snap.ids : []));
+      rows.push({ label: 'السجلات المتأثرة', value: ids.length });
+    }
+    return rows.filter(Boolean);
+  }
+
   /* حالة الطلب في حبّة واحدة: القرار المنتهي بلونه، والمنتظر بالذهبي. */
   const CENTER_STATUS_TONES = {
     draft: '', submitted: 'gold', returned: 'warn',
     approved: 'ok', rejected: 'bad', cancelled: ''
   };
 
-  function renderCenter(user) {
+  function renderCenterBody(user) {
     const requests = typeof AppData !== 'undefined' ? (AppData.approvalRequests || []) : [];
     const query = (typeof ApprovalCenter !== 'undefined' && ApprovalCenter.search) || '';
-    const visible = searchRequests(requests, query);
+    const typeFilter = (typeof ApprovalCenter !== 'undefined' && ApprovalCenter.typeFilter) || 'all';
+    const urgentOnly = Boolean(typeof ApprovalCenter !== 'undefined' && ApprovalCenter.urgentOnly);
+    const searched = searchRequests(requests, query);
+    const typed = typeFilter === 'all' ? searched : searched.filter(r => String(r.operationType || 'general') === typeFilter);
+    const visible = urgentOnly ? typed.filter(r => urgencyOf(r).key === 'urgent') : typed;
     const summary = centerSummary();
     const statusLabels = {
       draft: 'مسودة', submitted: 'بانتظار الاعتماد',
       returned: 'يحتاج تعديل', approved: 'تم الاعتماد', rejected: 'مرفوض', cancelled: 'ملغي'
     };
-    /* التاريخ وحده: العمود يحمل القرار لا الساعة، والساعة غير مضبوطة الأرقام في المساعد القديم. */
-    const dateLabel = value => (value && typeof DateFmt !== 'undefined' ? DateFmt.arabic(value) : '');
+    const statusIcons = { draft: '📝', submitted: '⏳', returned: '↩️', approved: '✅', rejected: '⛔', cancelled: '🚫' };
+    /* التصنيف بالنوع: حبّات بعدّاد كل نوع حاضر في الطابور */
+    const countByType = {};
+    searched.forEach(r => { const key = String(r.operationType || 'general'); countByType[key] = (countByType[key] || 0) + 1; });
+    const typeChips = [
+      `<button type="button" class="chip approval-filter-chip ${typeFilter === 'all' ? 'on' : ''}" onclick="ApprovalCenter.setTypeFilter('all')">🗂️ الكل (${searched.length})</button>`,
+      ...Object.keys(countByType).map(key => {
+        const meta = TYPE_META[key] || TYPE_META.general;
+        const safeKey = String(key).replace(/[^a-z0-9_]/gi, '');
+        return `<button type="button" class="chip approval-filter-chip ${typeFilter === key ? 'on' : ''}" onclick="ApprovalCenter.setTypeFilter('${safeKey}')">${meta.icon} ${escHtml(meta.label)} (${countByType[key]})</button>`;
+      })
+    ].join('');
+    const urgentCount = typed.filter(r => urgencyOf(r).key === 'urgent').length;
+    const filterBar = `<div class="approval-filters" role="toolbar" aria-label="تصنيف الطلبات">
+      <div class="approval-filter-group">${typeChips}</div>
+      <button type="button" class="chip approval-filter-chip approval-urgent-chip ${urgentOnly ? 'on' : ''}" aria-pressed="${urgentOnly ? 'true' : 'false'}" onclick="ApprovalCenter.toggleUrgentOnly()">⏱ عاجل فقط (${urgentCount})</button>
+    </div>`;
 
     const rows = visible.map(r => {
       /* قرار الطلب في القاعدة للأب الكاهن وحده (approvalRequests.update: isFatherPriestV2)،
          ولا يعتمد المقدّم طلبه. زر لقرار لا تسمح به القاعدة لا يُعرض. */
       const canAct = canReviewRequest(user, r) && !TERMINAL_STATUSES.has(r.status)
         && typeof Helpers !== 'undefined' && Helpers.isFatherPriest(user?.data || {});
-      /* من أرسل الطلب يستطيع سحبه ما دام لم يُبتّ فيه: الطريق إلى الوراء زرٌ في صفه،
-         لا رسالة إلى الأب الكاهن. */
       const canWithdraw = canWithdrawRequest(user, r);
+      const meta = typeMeta(r);
+      const urgency = urgencyOf(r);
+      const diff = diffRowsOf(r);
+      const impact = impactOf(r);
+      const effective = effectiveDateOf(r);
+      const changeReason = changeReasonOf(r);
+      const conflict = canAct && String(r.status) === 'submitted' ? findConflict(r) : null;
+      const urgencyTone = urgency.tone === 'bad' ? 'vs-bad' : (urgency.tone === 'warn' ? 'vs-warn' : 'vs-info');
       const view = r.targetRef?.collection === 'examSchedules'
         ? UI.iconAction({ name: 'view', label: 'عرض', onClick: `ExamScheduleUI.openView('${Helpers.escapeHtml(String(r.targetRef.termId || ''))}','${Helpers.escapeHtml(String(r.targetRef.bookId || ''))}')` })
         : (r.targetRef?.collection === 'termSettings'
@@ -694,21 +961,42 @@ const ApprovalCenter = (() => {
         </div></details>`;
       /* من لا يملك القرار لا يرى زر قرار، ولا نصًّا يقول «للعرض فقط»: عمود الإجراءات يبقى
          للإجراء الذي يستطيع صاحبه فعله فعلًا. */
+      const approveBtn = conflict
+        ? `<button type="button" class="btn btn-sm btn-primary" disabled title="${escHtml(conflict.message)}">اعتماد</button>`
+        : UI.iconAction({ name: 'approve', label: 'اعتماد', tone: 'ok', onClick: `ApprovalCenter.openDecision('${Helpers.escapeHtml(r.id)}','approved')` });
       const decisions = `${canAct
-        ? `${UI.iconAction({ name: 'approve', label: 'اعتماد', tone: 'ok', onClick: `ApprovalCenter.handleUiDecision('${Helpers.escapeHtml(r.id)}','approved')` })}
-           ${UI.iconAction({ name: 'restore', label: 'إعادة', onClick: `ApprovalCenter.handleUiDecision('${Helpers.escapeHtml(r.id)}','returned')` })}
-           ${UI.iconAction({ name: 'reject', label: 'رفض', tone: 'danger', onClick: `ApprovalCenter.handleUiDecision('${Helpers.escapeHtml(r.id)}','rejected')` })}`
+        ? `${approveBtn}
+           ${UI.iconAction({ name: 'restore', label: 'طلب تعديل', onClick: `ApprovalCenter.openDecision('${Helpers.escapeHtml(r.id)}','returned')` })}
+           ${UI.iconAction({ name: 'reject', label: 'رفض', tone: 'danger', onClick: `ApprovalCenter.openDecision('${Helpers.escapeHtml(r.id)}','rejected')` })}`
         : ''}${canWithdraw
         ? UI.iconAction({ name: 'restore', label: 'سحب الطلب', tone: 'danger', onClick: `ApprovalCenter.handleUiWithdraw('${Helpers.escapeHtml(r.id)}')` })
         : ''}`;
       /* الطلب ومقدمه وتاريخه في خلية واحدة: العمود الوحيد الذي يحتاج عرضًا،
          فلا تُضغط بقية الأعمدة على 1100. */
-      const meta = [Helpers.escapeHtml(r.id), Helpers.escapeHtml(r.requesterName || '—'), dateLabel(r.submittedAt) || '—'];
+      const metaLine = [Helpers.escapeHtml(r.id), Helpers.escapeHtml(r.requesterName || '—'), dateLabelOf(r.submittedAt) || '—'];
+      const tags = `<div class="approval-tags">
+          <span class="approval-type">${meta.icon} ${escHtml(meta.label)}</span>
+          <span class="value-badge ${urgencyTone}">⏱ ${escHtml(urgency.label)}${urgency.note ? ` — ${escHtml(urgency.note)}` : ''}</span>
+          <span class="approval-requester">👤 ${escHtml(r.requesterName || '—')} · ${escHtml(roleLabelOf(r))}</span>
+        </div>`;
+      const diffCell = `<div class="sd-diff"><span class="diff-before">${escHtml(formatCell(diff[0]?.before))}</span> <span class="diff-arrow">←</span> <strong class="diff-after">${escHtml(formatCell(diff[0]?.after))}</strong></div>
+        <details class="approval-diff-details">
+          <summary>جدول الفروق والأثر (${diff.length})</summary>
+          <table class="approval-diff-table">
+            <thead><tr><th>البند</th><th>القيمة المعتمدة حاليًا</th><th>القيمة المقترحة (غير معتمدة)</th></tr></thead>
+            <tbody>${diff.map(row => `<tr><td>${escHtml(row.label)}</td><td class="diff-before">${escHtml(formatCell(row.before))}</td><td class="diff-after">${escHtml(formatCell(row.after))}</td></tr>`).join('')}</tbody>
+          </table>
+          ${impact.length ? `<div class="approval-impact">${impact.map(row => `<span class="badge badge-info">${escHtml(row.label)}: ${escHtml(row.value)}</span>`).join(' ')}</div>` : ''}
+          <div class="approval-effective-line">📅 تاريخ السريان: <strong>${escHtml(effective || 'غير محدد')}</strong></div>
+          ${changeReason ? `<div class="approval-reason-line">📝 سبب التغيير: ${escHtml(changeReason)}</div>` : ''}
+          ${conflict ? `<div class="approval-conflict" role="note">⛔ ${escHtml(conflict.message)}</div>` : ''}
+        </details>`;
       return {
         cells: [
-          `<div class="nm">${Helpers.escapeHtml(r.operationLabel || r.operationType || '—')}</div><div class="sm">${meta.filter(Boolean).join(' · ')}</div>`,
+          `<div class="nm">${meta.icon} ${Helpers.escapeHtml(r.operationLabel || r.operationType || '—')}</div><div class="sm">${metaLine.filter(Boolean).join(' · ')}</div>${tags}`,
+          diffCell,
           typeof UI !== 'undefined'
-            ? UI.chip({ label: statusLabels[r.status] || r.status || '—', tone: CENTER_STATUS_TONES[r.status] ?? '' })
+            ? UI.chip({ label: `${statusIcons[r.status] || ''} ${statusLabels[r.status] || r.status || '—'}`.trim(), tone: CENTER_STATUS_TONES[r.status] ?? '' })
             : Helpers.escapeHtml(statusLabels[r.status] || r.status || ''),
           `<div class="table-actions">${view}${rowMore}${decisions}</div>`
         ]
@@ -719,31 +1007,32 @@ const ApprovalCenter = (() => {
       ? UI.dataTable({
         columns: [
           { label: 'الطلب', width: 'auto' },
+          { label: 'قبل ← بعد', width: '280px' },
           { label: 'الحالة', width: '150px' },
           { label: 'الإجراءات', width: '280px' }
         ],
         rows,
         empty: (typeof AppShell !== 'undefined' ? AppShell.renderEmptyState({
           icon: '✅',
-          title: query ? 'لا نتائج مطابقة للبحث' : 'لا توجد طلبات اعتماد حالياً',
-          message: query ? 'جرّب كلمة أخرى: نوع الاعتماد، اسم دارس، أو الترم.' : 'ستظهر هنا طلبات اعتماد النتائج والتفويضات والعمليات الحساسة.'
-        }) : `<div class="empty-state">${query ? 'لا نتائج مطابقة' : 'لا توجد طلبات اعتماد'}</div>`)
+          title: (query || typeFilter !== 'all' || urgentOnly) ? 'لا نتائج مطابقة للتصفية' : 'لا توجد طلبات اعتماد حالياً',
+          message: (query || typeFilter !== 'all' || urgentOnly) ? 'جرّب كلمة أخرى أو أزل التصفية: نوع الاعتماد، اسم دارس، أو الترم.' : 'ستظهر هنا طلبات اعتماد النتائج والتفويضات والعمليات الحساسة.'
+        }) : `<div class="empty-state">${(query || typeFilter !== 'all' || urgentOnly) ? 'لا نتائج مطابقة' : 'لا توجد طلبات اعتماد'}</div>`)
       })
       : '';
 
     /* العنوان يتبع صلاحية القارئ: الأب الكاهن يقرّر، وأمين الخدمة يتابع فقط. */
     const viewerDecides = typeof Helpers !== 'undefined' && Helpers.isFatherPriest(user?.data || {});
     return `
-      <div id="approvalCenterBody">
       ${typeof UI !== 'undefined' ? UI.stats([
         { value: summary.pending.length, label: 'طلبات معلّقة' },
         { value: summary.returned.length, label: 'مُعاد للتصحيح' },
         { value: summary.approvedThisMonth.length, label: 'معتمد هذا الشهر' }
       ], 'style="align-items:stretch"') : ''}
+      ${decisionQueue(user)}
       <div class="card">
         ${typeof UI !== 'undefined' ? UI.cardHead({
           title: viewerDecides ? 'ما ينتظر قرارك' : 'الطلبات المعلقة',
-          note: `${summary.pending.length ? `${summary.pending.length} بانتظار القرار` : 'لا طلب معلّق'}${summary.returned.length ? ` · ${summary.returned.length} عاد للتصحيح` : ''}. كل طلب يعرض حالته، والقرار يُسجَّل باسم من اتخذه وتاريخه.`
+          note: `${summary.pending.length ? `${summary.pending.length} بانتظار القرار` : 'لا طلب معلّق'}${summary.returned.length ? ` · ${summary.returned.length} عاد للتصحيح` : ''}. كل طلب يعرض نوعه ومقدمه وأولويته وفروقه قبل القرار.`
         }) : '<div class="card-title">مركز الاعتمادات</div>'}
         <div class="gold-line"></div>
         <div class="reports-toolbar" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0">
@@ -752,19 +1041,210 @@ const ApprovalCenter = (() => {
           </div>
           ${query ? `<button type="button" class="btn btn-ghost btn-sm" onclick="ApprovalCenter.setSearch('')">مسح البحث</button>` : ''}
         </div>
+        ${filterBar}
         ${table}
       </div>
+    `;
+  }
+
+  function renderCenter(user) {
+    return `
+      <div id="approvalCenterBody">
+      ${renderCenterBody(user)}
       </div>
       ${(typeof SettingsDraft !== 'undefined' && typeof SettingsDraft.renderPanel === 'function') ? SettingsDraft.renderPanel(user) : ''}
     `;
   }
 
+  /* طابور القرار للأب الكاهن: الطلبات المعلّقة مرتّبة بالأولوية، بفروقها وأثرها وتاريخ سريانها */
+  function decisionQueue(user) {
+    if (typeof Helpers === 'undefined' || !Helpers.isFatherPriest(user?.data || {})) return '';
+    const pending = getPendingRequests().filter(r => canReviewRequest(user, r));
+    if (!pending.length) return '';
+    const order = { urgent: 0, soon: 1, normal: 2 };
+    const sorted = pending.slice().sort((a, b) => {
+      const ua = urgencyOf(a), ub = urgencyOf(b);
+      if (order[ua.key] !== order[ub.key]) return order[ua.key] - order[ub.key];
+      const ea = effectiveDateOf(a) || '9999-12-31', eb = effectiveDateOf(b) || '9999-12-31';
+      if (ea !== eb) return ea < eb ? -1 : 1;
+      return String(a.submittedAt || '') < String(b.submittedAt || '') ? -1 : 1;
+    });
+    return `<div class="card approval-queue" id="approvalDecisionQueue">
+      <div class="card-title">⚖️ طابور قرارك — ${sorted.length} طلب بانتظار البتّ</div>
+      <div class="gold-line"></div>
+      <div class="approval-queue-list">${sorted.map(r => decisionCard(r)).join('')}</div>
+    </div>`;
+  }
+
+  function decisionCard(r) {
+    const meta = typeMeta(r);
+    const urgency = urgencyOf(r);
+    const diff = diffRowsOf(r);
+    const impact = impactOf(r);
+    const effective = effectiveDateOf(r);
+    const changeReason = changeReasonOf(r);
+    const conflict = findConflict(r);
+    const needsReason = isPostTermStartChange(r) && !changeReason;
+    const urgencyTone = urgency.tone === 'bad' ? 'vs-bad' : (urgency.tone === 'warn' ? 'vs-warn' : 'vs-info');
+    const id = escHtml(r.id);
+    return `<article class="approval-decision-card urgency-${urgency.key}" data-request="${id}">
+      <header class="approval-decision-head">
+        <div>
+          <div class="nm">${meta.icon} ${escHtml(r.operationLabel || r.operationType || 'طلب اعتماد')}</div>
+          <div class="sm">${id} · ${escHtml(r.requesterName || '—')} · ${escHtml(roleLabelOf(r))} · ${escHtml(dateLabelOf(r.submittedAt) || '—')}</div>
+        </div>
+        <div class="approval-tags">
+          <span class="approval-type">${meta.icon} ${escHtml(meta.label)}</span>
+          <span class="value-badge ${urgencyTone}">⏱ ${escHtml(urgency.label)}${urgency.note ? ` — ${escHtml(urgency.note)}` : ''}</span>
+        </div>
+      </header>
+      <div class="approval-diff-wrap">
+        <table class="approval-diff-table">
+          <thead><tr><th>البند</th><th>القيمة المعتمدة حاليًا</th><th>القيمة المقترحة (غير معتمدة)</th></tr></thead>
+          <tbody>${diff.map(row => `<tr><td>${escHtml(row.label)}</td><td class="diff-before">${escHtml(formatCell(row.before))}</td><td class="diff-after">${escHtml(formatCell(row.after))}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+      <div class="approval-decision-meta">
+        ${impact.length ? `<div class="approval-impact">${impact.map(row => `<span class="badge badge-info">${escHtml(row.label)}: ${escHtml(row.value)}</span>`).join(' ')}</div>` : ''}
+        <div class="approval-effective-line">📅 تاريخ السريان: <strong>${escHtml(effective || 'غير محدد')}</strong></div>
+        ${changeReason ? `<div class="approval-reason-line">📝 سبب التغيير: ${escHtml(changeReason)}</div>` : ''}
+        ${needsReason ? '<div class="approval-warning" role="note">⚠️ تغيير بعد بدء الترم: سبب التغيير إلزامي قبل الاعتماد.</div>' : ''}
+        ${conflict ? `<div class="approval-conflict" role="note">⛔ ${escHtml(conflict.message)}</div>` : ''}
+      </div>
+      <div class="approval-decision-actions">
+        ${conflict
+          ? '<button type="button" class="btn btn-sm btn-primary" disabled>✅ اعتماد</button>'
+          : `<button type="button" class="btn btn-sm btn-primary" onclick="ApprovalCenter.openDecision('${id}','approved')">✅ اعتماد</button>`}
+        <button type="button" class="btn btn-sm btn-outline" onclick="ApprovalCenter.openDecision('${id}','returned')">✏️ طلب تعديل مع ملاحظة</button>
+        <button type="button" class="btn btn-sm btn-outline approval-danger" onclick="ApprovalCenter.openDecision('${id}','rejected')">⛔ رفض مع سبب</button>
+      </div>
+    </article>`;
+  }
+
+  /* نافذة القرار: الفروق والأثر وتاريخ السريان والسبب أمام القارئ قبل الضغط */
+  let _pendingDecision = null;
+  const DECISION_TITLES = {
+    approved: '✅ اعتماد الطلب',
+    returned: '✏️ طلب تعديل مع ملاحظة',
+    rejected: '⛔ رفض الطلب مع سبب'
+  };
+  function openDecision(requestId, decision) {
+    const user = typeof State !== 'undefined' ? State.currentUser : null;
+    const request = (typeof AppData !== 'undefined' ? (AppData.approvalRequests || []) : []).find(r => String(r.id) === String(requestId));
+    if (!request) { if (typeof showToast === 'function') showToast('طلب الاعتماد غير موجود.', 'error'); return false; }
+    if (!['approved', 'returned', 'rejected'].includes(decision)) {
+      if (typeof showToast === 'function') showToast('قرار غير صالح.', 'error');
+      return false;
+    }
+    if (!canReviewRequest(user, request)) {
+      if (typeof showToast === 'function') showToast('غير مصرح لك باعتماد أو رفض هذا الطلب.', 'error');
+      return false;
+    }
+    if (TERMINAL_STATUSES.has(request.status)) {
+      if (typeof showToast === 'function') showToast('تم البت في هذا الطلب مسبقاً ولا يمكن تنفيذ اعتماد مكرر.', 'error');
+      return false;
+    }
+    if (decision === 'approved') {
+      const conflict = findConflict(request);
+      if (conflict) { if (typeof showToast === 'function') showToast(conflict.message, 'error'); return false; }
+    }
+    if (typeof showModal !== 'function' || typeof document === 'undefined') {
+      handleUiDecision(requestId, decision);
+      return true;
+    }
+    _pendingDecision = { requestId: String(requestId), decision };
+    const meta = typeMeta(request);
+    const diff = diffRowsOf(request);
+    const impact = impactOf(request);
+    const effective = effectiveDateOf(request);
+    const changeReason = changeReasonOf(request);
+    const needsReason = decision === 'approved' && isPostTermStartChange(request) && !changeReason;
+    const noteLabel = decision === 'rejected'
+      ? 'سبب الرفض (إلزامي)'
+      : (decision === 'returned'
+        ? 'الملاحظة المطلوب تنفيذها قبل الاعتماد (إلزامية)'
+        : (needsReason ? 'سبب التغيير بعد بدء الترم (إلزامي)' : 'ملاحظة الاعتماد (اختيارية)'));
+    showModal(`<h3>${DECISION_TITLES[decision]}</h3>
+      <div class="approval-modal-meta">
+        <div class="nm">${meta.icon} ${escHtml(request.operationLabel || request.operationType || '')}</div>
+        <div class="sm">${escHtml(request.id)} · ${escHtml(request.requesterName || '—')} · ${escHtml(roleLabelOf(request))}</div>
+        <table class="approval-diff-table">
+          <thead><tr><th>البند</th><th>القيمة المعتمدة حاليًا</th><th>القيمة المقترحة (غير معتمدة)</th></tr></thead>
+          <tbody>${diff.map(row => `<tr><td>${escHtml(row.label)}</td><td class="diff-before">${escHtml(formatCell(row.before))}</td><td class="diff-after">${escHtml(formatCell(row.after))}</td></tr>`).join('')}</tbody>
+        </table>
+        ${impact.length ? `<div class="approval-impact">${impact.map(row => `<span class="badge badge-info">${escHtml(row.label)}: ${escHtml(row.value)}</span>`).join(' ')}</div>` : ''}
+        <div class="approval-effective-line">📅 تاريخ السريان: <strong>${escHtml(effective || 'غير محدد')}</strong></div>
+      </div>
+      <div class="form-group mt-2"><label for="approvalDecisionNote">${noteLabel}</label>
+        <textarea id="approvalDecisionNote" class="form-control" rows="3">${decision === 'approved' ? escHtml(changeReason) : ''}</textarea></div>
+      <div class="modal-actions mt-2">
+        <button type="button" class="btn ${decision === 'rejected' ? 'btn-danger' : 'btn-primary'}" onclick="ApprovalCenter.confirmDecision()">${decision === 'approved' ? 'تأكيد الاعتماد' : (decision === 'returned' ? 'إرسال ملاحظة التعديل' : 'تأكيد الرفض')}</button>
+        <button type="button" class="btn btn-outline" onclick="closeModal()">إلغاء</button>
+      </div>`);
+    return true;
+  }
+
+  function confirmDecision() {
+    const pending = _pendingDecision;
+    _pendingDecision = null;
+    if (!pending) return;
+    const note = String((typeof document !== 'undefined' ? document.getElementById('approvalDecisionNote')?.value : '') || '').trim();
+    const request = (typeof AppData !== 'undefined' ? (AppData.approvalRequests || []) : []).find(r => String(r.id) === String(pending.requestId));
+    if (!request) return;
+    if ((pending.decision === 'rejected' || pending.decision === 'returned') && !note) {
+      if (typeof showToast === 'function') showToast('السبب / الملاحظة إلزامية لهذا القرار.', 'error');
+      _pendingDecision = pending;
+      return;
+    }
+    if (pending.decision === 'approved' && isPostTermStartChange(request) && !changeReasonOf(request) && !note) {
+      if (typeof showToast === 'function') showToast('سبب التغيير إلزامي لأي تغيير بعد بدء الترم.', 'error');
+      _pendingDecision = pending;
+      return;
+    }
+    let result;
+    try {
+      result = reviewRequest({ requestId: pending.requestId, actor: typeof State !== 'undefined' ? State.currentUser : null, decision: pending.decision, reason: note });
+    } catch (error) {
+      if (typeof showToast === 'function') showToast(error?.message || 'تعذّر تسجيل القرار', 'error');
+      return;
+    }
+    if (typeof closeModal === 'function') closeModal();
+    if (typeof renderApp === 'function') renderApp();
+    /* القرار لا يُعلن قبل تأكيد الحفظ: قرار لم يصل لا يجوز أن يبدو منفذاً */
+    whenSaved(result.request.id).then(outcome => {
+      if (typeof showToast !== 'function') return;
+      if (outcome.state === 'saved') showToast(result.effect?.summary ? `✅ ${result.effect.summary}` : '✅ تم تسجيل القرار وتحديث السجل');
+      else showToast('📥 تم تسجيل القرار على جهازك ولم يتأكد وصوله بعد. سيُرسل عند عودة الاتصال.', 'warning');
+    }).catch(error => {
+      if (typeof showToast === 'function') showToast(error.message || 'تعذّر حفظ القرار', 'error');
+      if (typeof renderApp === 'function') renderApp();
+    });
+  }
+
+  function refreshBody() {
+    const host = typeof document !== 'undefined' ? document.getElementById('approvalCenterBody') : null;
+    if (host && typeof ApprovalCenter.renderCenterBody === 'function') {
+      host.innerHTML = ApprovalCenter.renderCenterBody(State.currentUser);
+      return true;
+    }
+    if (typeof renderApp === 'function') renderApp();
+    return false;
+  }
+  function setTypeFilter(value) {
+    ApprovalCenter.typeFilter = String(value || 'all');
+    return refreshBody();
+  }
+  function toggleUrgentOnly() {
+    ApprovalCenter.urgentOnly = !ApprovalCenter.urgentOnly;
+    return refreshBody();
+  }
+
   /* البحث يعيد رسم المركز وحده: إعادة بناء اللوحة كلها تُقيّم نتيجة كل دارس */
   function setSearch(value) {
     ApprovalCenter.search = String(value || '');
-    const host = document.getElementById('approvalCenterBody');
-    if (host && typeof ApprovalCenter.renderCenter === 'function') {
-      host.innerHTML = ApprovalCenter.renderCenter(State.currentUser);
+    const host = typeof document !== 'undefined' ? document.getElementById('approvalCenterBody') : null;
+    if (host && typeof ApprovalCenter.renderCenterBody === 'function') {
+      host.innerHTML = ApprovalCenter.renderCenterBody(State.currentUser);
       const el = document.getElementById('approvalSearch');
       if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {} }
       return true;
@@ -787,6 +1267,10 @@ const ApprovalCenter = (() => {
     withdrawRequest,
     handleUiWithdraw,
     centerSummary,
-    renderCenter, searchRequests, setSearch
+    renderCenter, renderCenterBody, searchRequests, setSearch,
+    setTypeFilter, toggleUrgentOnly,
+    typeMeta, roleLabelOf, effectiveDateOf, changeReasonOf, isPostTermStartChange,
+    urgencyOf, findConflict, diffRowsOf, impactOf,
+    openDecision, confirmDecision
   };
 })();

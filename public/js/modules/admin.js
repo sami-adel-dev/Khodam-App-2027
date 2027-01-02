@@ -174,8 +174,9 @@ function collectTermCatalog() {
 function canEditSystemSettings() {
   const user = State.currentUser;
   if (!user) return false;
-  if (['dev', 'developer', 'admin'].includes(user.role)) return true;
-  return Helpers.canManageSystem(user.data);
+  if (Helpers.isDeveloper(user)) return false;
+  const data = user.data || user;
+  return Helpers.isFatherPriest(data) || Helpers.isServiceManager(data);
 }
 
 /* بوابة واحدة لكل كتابة إعدادات من الشاشة: أي مفتاح في السجل عليه approvalRequired
@@ -183,8 +184,13 @@ function canEditSystemSettings() {
    لا استثناء في الشاشة: لو مفتاح المفروض ما يحتاجش اعتماد، يتغيّر في السجل نفسه. */
 async function writeSettingsGated({ next, keys, reason, action, details = '' }) {
   const before = AppData.settings || {};
+  const user = State.currentUser;
+  if (!user || !canEditSystemSettings()) throw new Error('لا تملك صلاحية تعديل إعدادات النظام.');
+  const entriesOk = (keys || []).every(key => typeof SettingsRegistry !== 'undefined' && SettingsRegistry.get(key));
+  if (!entriesOk) throw new Error('مفتاح إعدادات غير معرّف في السجل.');
   const registryOn = key => (typeof SettingsRegistry !== 'undefined' && typeof SettingsRegistry.get === 'function')
-    ? Boolean(SettingsRegistry.get(key)?.approvalRequired) : true;
+    ? Boolean(SettingsRegistry.get(key)?.approvalRequired) || (typeof SettingsRegistry.isProtectedPolicy === 'function' && SettingsRegistry.isProtectedPolicy(key))
+    : true;
   const changed = (keys || []).filter(key => JSON.stringify(next[key]) !== JSON.stringify(before[key]));
   const viaApproval = changed.filter(registryOn);
   const directKeys = changed.filter(key => !registryOn(key));
@@ -200,12 +206,14 @@ async function writeSettingsGated({ next, keys, reason, action, details = '' }) 
     }
   }
   if (directKeys.length) {
-    const merged = { ...before };
-    directKeys.forEach(key => { merged[key] = next[key]; });
-    merged.settingsVersion = bumpSettingsVersion(merged);
-    const stamped = SystemConfig.snapshotInto(merged, State.currentUser?.data);
-    await DB.setSettingsConfirmed(stamped);
-    AppData.settings = stamped;
+    const payload = {};
+    directKeys.forEach(key => { payload[key] = next[key]; });
+    const stamped = SystemConfig.snapshotInto({ ...before, ...payload, settingsVersion: bumpSettingsVersion(before) }, user.data);
+    ['termSnapshots', 'termSnapshotHistory'].forEach(key => {
+      if (JSON.stringify(stamped?.[key]) !== JSON.stringify(before[key])) payload[key] = stamped[key];
+    });
+    const saved = await DB.setSettingsConfirmed(payload);
+    AppData.settings = saved || { ...before, ...payload };
   }
   if (typeof DB !== 'undefined' && typeof DB.addLog === 'function') {
     await DB.addLog({ action, details: `${details}${drafts ? ` • ${drafts} طلب اعتماد` : ''}` });
@@ -558,9 +566,10 @@ async function saveBookCycles() {
   settings.settingsVersion = bumpSettingsVersion(settings);
   try {
     showLoading('جارٍ حفظ الدورات...');
-    const nextSettings = SystemConfig.snapshotInto(settings, State.currentUser?.data);
-    await DB.setSettingsConfirmed(nextSettings);
-    AppData.settings = nextSettings;
+    await writeSettingsGated({
+      next: settings, keys: ['academicStructure'], reason: 'تعديل دورات الكتب',
+      action: 'تعديل دورات الكتب', details: `${cycles.length} دورة`
+    });
     /* التثبيت بعد نجاح الحفظ: الدارس يحتفظ بترتيب دورته القديمة وكتابه الحالي */
     const nowIso = new Date().toISOString();
     const byName = State.currentUser?.data?.name || '';
@@ -711,13 +720,14 @@ async function saveCourseworkLessonPolicy() {
   settings.settingsVersion = bumpSettingsVersion(settings);
   try {
     showLoading('جارٍ حفظ إعداد دروس التحضير...');
-    const previous = AppData.settings || {};
-    const nextSettings = SystemConfig.snapshotInto(settings, State.currentUser?.data);
-    await DB.setSettingsConfirmed(nextSettings);
-    AppData.settings = nextSettings;
+    const before = (AppData.settings.courseworkLessonPolicy || {})[String(termId)] || {};
+    await writeSettingsGated({
+      next: settings, keys: ['courseworkLessonPolicy'], reason,
+      action: 'تعديل إعداد دروس التحضير',
+      details: `${item.label || 'تحضير دروس الخدمة'} — الترم ${termId}: ${before.occurrences ?? '—'} ← ${count} درسًا، درجة الدرس ${before.lessonMax ?? '—'} ← ${lessonMax}، وزن الدرس ${Math.round(Number(item.max || 0) / count * 100) / 100}%${recorded.length ? ` • سُجّل ${recorded.length} درسًا، ودرجاته لا تتغير` : ''}`
+    });
     await DB.addLog({
       action: 'تعديل إعداد دروس التحضير',
-      details: `${item.label || 'تحضير دروس الخدمة'} — الترم ${termId}: ${before.occurrences} ← ${count} درسًا، درجة الدرس ${before.lessonMax} ← ${lessonMax}، وزن الدرس ${Math.round(Number(item.max || 0) / count * 100) / 100}%${recorded.length ? ` • سُجّل ${recorded.length} درسًا، ودرجاته لا تتغير` : ''}`,
       reason,
       oldCount: Number(before.occurrences),
       newCount: Number(count),
@@ -863,11 +873,13 @@ async function saveGeneralSettings() {
   settings.settingsVersion = bumpSettingsVersion(settings);
   try {
     showLoading('جارٍ الحفظ...');
-    const before = AppData.settings || {};
-    const stamped = SystemConfig.stampSettings(settings, State.currentUser?.data);
-    await DB.setSettingsConfirmed(stamped);
-    AppData.settings = stamped;
-    await DB.addLog({ action: 'تعديل الإعدادات العامة', details: `${studyBooks.length} كتاب - ${studentStatuses.length} حالة قيد` });
+    await writeSettingsGated({
+      next: settings,
+      keys: ['serviceInfo', 'academicStructure', 'studentStatuses', 'centerName', 'slogan'],
+      reason: 'تعديل الإعدادات العامة',
+      action: 'تعديل الإعدادات العامة',
+      details: `${studyBooks.length} كتاب - ${studentStatuses.length} حالة قيد`
+    });
     showToast('✅ تم حفظ الإعدادات العامة');
     if (typeof refreshSystemTabBody !== 'function' || !refreshSystemTabBody()) renderApp();
   } catch (e) { console.error(e); showToast(e.message || '❌ فشل الحفظ', 'error'); }
@@ -881,7 +893,7 @@ function selectAttendancePolicyTerm(termKey) {
 
 async function saveAttendancePolicy() {
   const user = State.currentUser;
-  if (!(user?.type === 'admin' || (user?.type === 'servant' && Helpers.canManageSystem(user.data)))) {
+  if (!canEditSystemSettings()) {
     showToast('⚠️ لا تملك صلاحية تعديل سياسة الحضور', 'error');
     return;
   }
@@ -1020,8 +1032,7 @@ function canRunRetagging() {
   const user = State.currentUser;
   if (!user) return false;
   const data = user.data || {};
-  if (Helpers.isFatherPriest(data) || Helpers.isServiceManager(data)) return true;
-  return typeof Helpers.isDeveloper === 'function' && Helpers.isDeveloper(user) === true;
+  return Helpers.isFatherPriest(data) || Helpers.isServiceManager(data);
 }
 
 function selectedRetagTerm() {
@@ -1032,7 +1043,7 @@ function selectedRetagTerm() {
 
 async function previewUntaggedRecords() {
   if (!canRunRetagging()) {
-    return showToast('⚠️ المعاينة والوسم مقصوران على الأب الكاهن أو أمين الخدمة أو المطور', 'error');
+    return showToast('⚠️ المعاينة والوسم مقصوران على الأب الكاهن أو أمين الخدمة', 'error');
   }
   const termId = selectedRetagTerm();
   State.activeTab['retagTerm'] = termId;
@@ -1092,10 +1103,37 @@ async function stampUntaggedRecords() {
 
 async function freezeTermSnapshot(termId) {
   if (!canEditSystemSettings()) { showToast('⚠️ لا تملك صلاحية تعديل إعدادات النظام', 'error'); return; }
+  const actor = (typeof State !== 'undefined' && State.currentUser) ? (State.currentUser.data || State.currentUser) : {};
+  const mayClose = typeof ResultEngine !== 'undefined' && typeof ResultEngine.isFinalApprover === 'function'
+    ? ResultEngine.isFinalApprover(actor)
+    : (typeof Helpers !== 'undefined' && typeof Helpers.isFatherPriest === 'function' && Helpers.isFatherPriest(actor));
+  if (!mayClose) {
+    showToast('⚠️ إغلاق الترم وتثبيت نسخته النهائية قرار الأب الكاهن', 'error');
+    return { ok: false, code: 'FORBIDDEN_APPROVAL' };
+  }
   const period = TermPerformance.catalog().find(item => item.id === termId);
   if (!period) { showToast('الترم غير موجود في التقويم', 'error'); return; }
+  /* بوابة إغلاق الترم: لا يُغلق ترم قبل اعتماد جميع نتائج دارسيه، وتُعرض قائمة المتخلفين. */
+  if (typeof ResultEngine === 'undefined' || typeof ResultEngine.termCloseGate !== 'function') {
+    showToast('⚠️ محرك النتيجة غير محمّل — لا يمكن التحقق من اعتماد النتائج', 'error');
+    return { ok: false, code: 'RESULT_ENGINE_UNAVAILABLE' };
+  }
+  const closeGate = ResultEngine.termCloseGate(termId);
+  if (!closeGate.ok) {
+    if (typeof showModal === 'function') {
+      const rows = closeGate.unapproved.map(item => `<tr><td>${Helpers.escapeHtml(item.name || item.studentId)}</td><td>${Helpers.escapeHtml(item.studentId)}</td><td>${Helpers.escapeHtml(item.resultState || item.resultStatus || '')}</td></tr>`).join('');
+      showModal(`<h3>لا يمكن إغلاق الترم (TERM_HAS_UNAPPROVED_RESULTS)</h3>
+        <div class="gold-line"></div>
+        <div class="warn-msg">${Helpers.escapeHtml(String(closeGate.count))} دارسًا لم تُعتمد نتائجهم بعد. لا يُغلق الترم إلا بعد اعتماد جميع النتائج.</div>
+        <div class="table-wrap mt-2"><table><thead><tr><th>الدارس</th><th>الكود</th><th>حالة النتيجة</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="modal-actions mt-2"><button type="button" class="btn btn-outline" onclick="closeModal()">إغلاق</button></div>`, 'modal-lg');
+    } else {
+      showToast(`⚠️ لا يمكن إغلاق الترم: ${closeGate.count} دارسًا لم تُعتمد نتائجهم (TERM_HAS_UNAPPROVED_RESULTS)`, 'error');
+    }
+    return closeGate;
+  }
   const label = termSnapshotLabel(termId);
-  if (!confirm(`تثبيت نسخة الإعدادات (المناهج • الأوزان • السياسات) للترم "${label}"؟\nلن تتأثر نتائج هذا الترم بأي تعديل لاحق على الإعدادات.`)) return;
+  if (!confirm(`إغلاق الترم "${label}" وتثبيت نسخة الإعدادات (المناهج • الأوزان • السياسات)؟\nجميع النتائج معتمدة. لن تتأثر نتائج هذا الترم بأي تعديل لاحق على الإعدادات.`)) return;
   const snapshot = {
     termId,
     capturedAt: new Date().toISOString(),
@@ -1119,19 +1157,59 @@ async function freezeTermSnapshot(termId) {
     delayPolicy: SystemConfig.delayPolicy(),
     gradingWeights: SystemConfig.gradingWeights()
   };
+  const actorInfo = (typeof SystemConfig !== 'undefined' && typeof SystemConfig.actorStamp === 'function')
+    ? SystemConfig.actorStamp(actor)
+    : { uid: String(actor.uid || ''), name: String(actor.name || ''), role: String(actor.role || ''), roleLabel: String(actor.role || ''), at: snapshot.capturedAt };
+  const closures = { ...(AppData.settings.termClosures || {}) };
+  const previousClosure = closures[termId] || null;
+  const closure = {
+    termId,
+    label,
+    closedAt: snapshot.capturedAt,
+    closedBy: actorInfo.name || '—',
+    closedById: actorInfo.uid || '',
+    closedByRole: actorInfo.role || '',
+    closedByRoleLabel: actorInfo.roleLabel || '',
+    settingsVersion: snapshot.settingsVersion,
+    totalStudents: Number(closeGate.total) || 0,
+    approvedResults: Number(closeGate.approvedCount) || 0,
+    snapshotCapturedAt: snapshot.capturedAt
+  };
+  closures[termId] = closure;
   const snapshots = { ...(AppData.settings.termSnapshots || {}) };
   const history = { ...(AppData.settings.termSnapshotHistory || {}) };
   if (snapshots[termId]) history[termId] = [...(history[termId] || []), { ...snapshots[termId], archivedAt: new Date().toISOString() }];
   snapshots[termId] = snapshot;
-  const settings = { ...AppData.settings, termSnapshots: snapshots, termSnapshotHistory: history };
+  const settings = { ...AppData.settings, termSnapshots: snapshots, termSnapshotHistory: history, termClosures: closures };
   try {
-    showLoading('جارٍ تثبيت النسخة...');
+    showLoading('جارٍ إغلاق الترم وتثبيت النسخة...');
     await DB.setSettingsConfirmed(settings);
     AppData.settings = settings;
     await DB.addLog({ action: 'تثبيت نسخة إعدادات ترم', details: `${label} - إصدار ${snapshot.settingsVersion}`, snapshotTerm: termId });
-    showToast('✅ تم تثبيت نسخة الإعدادات لهذا الترم');
+    await DB.addLog({
+      action: 'إغلاق الترم',
+      details: `${label} — ${closure.approvedResults}/${closure.totalStudents} نتيجة معتمدة • إغلاق بواسطة ${closure.closedBy}`,
+      termId,
+      actorName: closure.closedBy, actorUid: closure.closedById, actorRole: closure.closedByRole, actorRoleLabel: closure.closedByRoleLabel
+    });
+    if (typeof AuditEntry !== 'undefined' && typeof AuditEntry.append === 'function') {
+      try {
+        await AuditEntry.append(AuditEntry.build({
+          actor: { uid: closure.closedById, name: closure.closedBy, role: closure.closedByRole, roleLabel: closure.closedByRoleLabel },
+          action: 'term.close',
+          targetType: 'Term',
+          targetId: String(termId),
+          before: previousClosure,
+          after: closure,
+          reason: 'إغلاق الترم بعد اعتماد جميع النتائج',
+          at: closure.closedAt,
+          result: { closed: true, termId, approvedResults: closure.approvedResults, totalStudents: closure.totalStudents }
+        }), { termId: String(termId) });
+      } catch (auditError) { console.error('تعذر كتابة قيد تدقيق إغلاق الترم', auditError); }
+    }
+    showToast('✅ تم إغلاق الترم وتثبيت نسخة الإعدادات');
     renderApp();
-  } catch (e) { console.error(e); showToast('❌ فشل تثبيت النسخة', 'error'); }
+  } catch (e) { console.error(e); showToast('❌ فشل إغلاق الترم', 'error'); }
   finally { hideLoading(); }
 }
 

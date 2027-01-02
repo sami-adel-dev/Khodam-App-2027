@@ -575,29 +575,40 @@ function buildTermResult(ctx) {
   const ranks = RankingEngine.performanceRanks(AppData.students, ctx.termId, RankingEngine.currentScope());
   const list = reportsFilterStudents(ctx);
   const rows = list.map(s => {
-    const evaluation = ResultEngine.evaluate(s, ctx.termId);
-    const savedStatus = TermPerformance.resultStatus(s, ctx.termId);
+    /* نفس مصدر الشاشة والطباعة: المعتمد يُقرأ من سجله المحفوظ، وغيره يُحسب حيًّا */
+    const canonical = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const evaluation = canonical.live;
+    const view = canonical.view;
+    const savedStatus = canonical.status;
+    const sections = view.sections || {};
+    const att = sections.attendance || {};
+    const yw = sections.yearWork || {};
+    const spi = sections.spiritual || {};
+    const examRows = Array.isArray(sections.exams?.subjects) && sections.exams.subjects.length
+      ? sections.exams.subjects
+      : (Array.isArray(canonical?.saved?.subjects) ? canonical.saved.subjects : []);
     /* الناجح والمُسجَّل رقمان مختلفان: مادة لها درجة قد تكون راسبة. يُسمّى العمودان
        بما يعدّانه، ويُعزل الزوج في عنصر ltr حتى لا يقلبه السطر العربي. */
-    const passedSubjects = evaluation.rows.filter(row => row.status === 'passed').length;
-    const recordedSubjects = evaluation.rows.filter(row => row.status !== 'missing').length;
+    const passedSubjects = examRows.filter(row => row.status === 'passed').length;
+    const recordedSubjects = examRows.filter(row => (row.status || (row.examEntered === false ? 'missing' : (row.passed ? 'passed' : 'failed'))) !== 'missing').length;
+    const gates = view.gates || {};
     return {
       id: s.id, name: s.name, presenceRank: RankingEngine.text(ranks.attendance.get(String(s.id))), noteRank: RankingEngine.text(ranks.spiritual.get(String(s.id))), workRank: RankingEngine.text(ranks.coursework.total.get(String(s.id))), examRank: RankingEngine.examPlace(ranks.exams, s),
-      attendance: `${evaluation.attendancePercent}%`,
-      coursework: `${evaluation.courseworkPercent}%`,
-      spiritual: `${evaluation.spiritualCommitment}%`,
+      attendance: `${att.percent}%`,
+      coursework: `${yw.percent}%`,
+      spiritual: `${spi.overall}%`,
       subjects: typeof Helpers.numPair === 'function'
-        ? Helpers.numPair(passedSubjects, evaluation.rows.length)
-        : `${passedSubjects} / ${evaluation.rows.length}`,
+        ? Helpers.numPair(passedSubjects, examRows.length)
+        : `${passedSubjects} / ${examRows.length}`,
       recorded: typeof Helpers.numPair === 'function'
-        ? Helpers.numPair(recordedSubjects, evaluation.rows.length)
-        : `${recordedSubjects} / ${evaluation.rows.length}`,
-      carried: `${evaluation.rows.filter(row => row.status === 'failed').length}`,
-      examEntry: evaluation.gates.examEntry ? 'مؤهل' : 'غير مؤهل',
-      service: evaluation.gates.service ? 'مؤهل' : 'غير مؤهل',
-      verdict: evaluation.verdict.label,
-      reasons: evaluation.reasons.join(' • ') || '—',
-      status: TermPerformance.finalStatus(s, { resultStatus: savedStatus, examEntry: evaluation.gates.examEntry, service: evaluation.gates.service }).label
+        ? Helpers.numPair(recordedSubjects, examRows.length)
+        : `${recordedSubjects} / ${examRows.length}`,
+      carried: `${examRows.filter(row => (row.status || (row.examEntered === false ? 'missing' : (row.passed ? 'passed' : 'failed'))) === 'failed').length}`,
+      examEntry: gates.examEntry ? 'مؤهل' : 'غير مؤهل',
+      service: gates.service ? 'مؤهل' : 'غير مؤهل',
+      verdict: view.verdictLabel || '—',
+      reasons: (view.reasons || []).join(' • ') || '—',
+      status: TermPerformance.finalStatus(s, { resultStatus: savedStatus, examEntry: gates.examEntry, service: gates.service }).label
     };
   });
   return {
@@ -666,19 +677,23 @@ function buildSpiritualItemsReport(ctx) {
   const required = Number(policies.successPolicy?.spiritualRequired ?? 65);
   const rows = [];
   reportsFilterStudents(ctx).forEach(s => {
-    const r = TermPerformance.calculate(s, ctx.termId);
-    const byKey = new Map((r.spiritual.items || []).map(item => [item.key, item]));
+    const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const view = resolved.view;
+    const spiritual = view.sections?.spiritual || {};
+    const gate = resolved.useSaved ? (resolved.saved.examEligibility || resolved.live?.examEligibility || {}) : (resolved.live?.examEligibility || {});
+    const items = spiritual.items || [];
+    const byKey = new Map(items.map(item => [item.key, item]));
     const row = { id: s.id, name: s.name, book: reportsBookOf(s) || '—' };
     REPORTS_SPIRITUAL_ITEMS.forEach(item => {
       const hit = byKey.get(item.key);
       row[`note_${item.key}`] = hit ? `${hit.percent}%` : '—';
     });
-    const shortItems = (r.spiritual.items || []).filter(item => (item.passed !== undefined ? !item.passed : Number(item.percent) < required));
-    row.total = `${r.spiritualCommitment}%`;
+    const shortItems = items.filter(item => (item.passed !== undefined ? !item.passed : Number(item.percent) < required));
+    row.total = `${spiritual.overall ?? '—'}%`;
     row.lowest = shortItems.length ? shortItems.map(item => `${item.label} ${item.percent}%`).join('، ') : '—';
-    row.state = r.examEligibility?.spiritual?.barred
-      ? `ممنوع: عدم تقديم ${r.examEligibility.spiritual.streakMonths.length} أشهر`
-      : (r.spiritual.passed ? 'مستوفى' : 'غير مستوفٍ');
+    row.state = gate.spiritual?.barred
+      ? `ممنوع: عدم تقديم ${(gate.spiritual.streakMonths || []).length} أشهر`
+      : (spiritual.passed ? 'مستوفى' : 'غير مستوفٍ');
     rows.push(row);
   });
   return {
@@ -703,18 +718,18 @@ function buildCourseworkItemsReport(ctx) {
   const required = Number(policies.successPolicy?.courseworkRequired ?? 55);
   const rows = [];
   reportsFilterStudents(ctx).forEach(s => {
-    const breakdown = CourseworkEngine.breakdown(AppData.evaluations, s.id, { types: policies.courseworkTypes, bonusItems: policies.courseworkBonus });
-    const r = TermPerformance.calculate(s, ctx.termId);
-    const byKey = new Map([...(breakdown.core || []), ...(breakdown.bonus || [])].map(item => [item.key, item]));
+    const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const view = resolved.view;
+    const work = view.sections?.yearWork || {};
+    const byKey = new Map((work.items || []).map(item => [item.key, item]));
     const row = { id: s.id, name: s.name, book: reportsBookOf(s) || '—' };
     [...coreTypes, ...bonusTypes].forEach(item => {
       const hit = byKey.get(item.key);
       row[`work_${item.key}`] = hit ? `${hit.score} من ${hit.max} = ${hit.percent}%` : '—';
     });
-    const courseworkTotal = (r.coursework && typeof r.coursework === 'object') ? r.coursework.total : r.coursework;
-    row.total = `${courseworkTotal ?? 0} من ${r.courseworkMax}`;
-    row.percent = `${r.courseworkPercent}%`;
-    row.state = r.serviceEligibility?.eligible ? 'مستوفى' : `تحت ${required}%`;
+    row.total = `${work.total ?? 0} من ${work.max ?? '—'}`;
+    row.percent = `${work.percent ?? '—'}%`;
+    row.state = view.gates?.service ? 'مستوفى' : `تحت ${required}%`;
     rows.push(row);
   });
   return {
@@ -746,8 +761,10 @@ function buildExamGradesReport(ctx) {
   const subjectColumns = reportsSubjectColumns(ctx);
   const rows = [];
   reportsFilterStudents(ctx).forEach(s => {
-    const evaluation = ResultEngine.evaluate(s, ctx.termId);
-    const subjects = Array.isArray(evaluation.sections?.exams?.subjects) ? evaluation.sections.exams.subjects : [];
+    const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const subjects = Array.isArray(resolved.view.sections?.exams?.subjects)
+      ? resolved.view.sections.exams.subjects
+      : [];
     const byValue = new Map(subjects.map(row => [row.subject, row]));
     const row = { id: s.id, name: s.name, book: reportsBookOf(s) || '—' };
     subjectColumns.forEach(column => {
@@ -779,26 +796,40 @@ function buildExamGradesReport(ctx) {
 }
 
 /* ─── الأهلية: مصدر واحد للحكم ────────────────────────────────
-   كل تقارير الأهلية تقرأ من ResultEngine.evaluate، وهو يقرأ بدوره من
-   examEligibility/serviceEligibility اللذين يبنيهما TermPerformance بسياسة الترم.
+   كل تقارير الأهلية تقرأ من ResultEngine.resultView (المصدر الموحد للشاشة
+   والتقرير والطباعة)، وهو يقرأ المعتمد من سجله والحي من محرك الاحتساب واحد.
    لا تُحسب أي بوابة هنا مرة أخرى، حتى لا يختلف تقرير عن محرك أو شاشة. */
 function reportsEligibilityOf(student, termId) {
-  const evaluation = ResultEngine.evaluate(student, termId);
-  const exam = evaluation.examEligibility || { eligible: evaluation.examEntry, blockedBy: [], attendance: {}, spiritual: { items: [] } };
-  const service = evaluation.serviceEligibility || { eligible: evaluation.serviceQualified, value: evaluation.courseworkPercent, required: null };
+  const resolved = ResultEngine.resultView(student, termId, { withLive: true });
+  const view = resolved.view;
+  const evaluation = resolved.live;
+  const saved = resolved.useSaved ? resolved.saved : null;
+  const att = view.sections?.attendance || {};
+  const spi = view.sections?.spiritual || {};
+  const work = view.sections?.yearWork || {};
+  const exam = (saved && saved.examEligibility) || evaluation.examEligibility || { eligible: view.gates?.examEntry, blockedBy: [], attendance: {}, spiritual: { items: [] } };
+  const service = (saved && saved.serviceEligibility) || evaluation.serviceEligibility || { eligible: view.gates?.service, value: work.percent, required: view.limits?.serviceRequired };
   const lowest = exam.spiritual?.lowestItem || null;
+  const merged = {
+    ...evaluation,
+    attendancePercent: att.percent ?? evaluation.attendancePercent,
+    courseworkPercent: work.percent ?? evaluation.courseworkPercent,
+    spiritualCommitment: spi.overall ?? evaluation.spiritualCommitment,
+    limits: view.limits,
+    verdict: { key: view.verdictKey, label: view.verdictLabel }
+  };
   return {
-    evaluation,
-    examEntry: Boolean(exam.eligible),
-    service: Boolean(service.eligible),
-    attendanceValue: exam.attendance?.value ?? evaluation.attendancePercent,
-    attendanceRequired: exam.attendance?.required ?? evaluation.limits?.minExamEntryPercent,
-    spiritualValue: evaluation.spiritualCommitment,
-    spiritualRequired: exam.spiritual?.required ?? evaluation.limits?.spiritualRequired,
+    evaluation: merged,
+    examEntry: Boolean(view.gates?.examEntry),
+    service: Boolean(view.gates?.service),
+    attendanceValue: exam.attendance?.value ?? att.percent ?? evaluation.attendancePercent,
+    attendanceRequired: exam.attendance?.required ?? view.limits?.minExamEntryPercent,
+    spiritualValue: spi.overall ?? evaluation.spiritualCommitment,
+    spiritualRequired: exam.spiritual?.required ?? view.limits?.spiritualRequired,
     lowestItem: lowest,
     barred: Boolean(exam.spiritual?.barred),
     blockedBy: exam.blockedBy || [],
-    reasons: (evaluation.reasons || []).join(' • ')
+    reasons: (view.reasons || []).join(' • ')
   };
 }
 function reportsExamEligibilityRows(ctx, onlyBlocked = false) {
@@ -895,10 +926,23 @@ function buildEligibilityFull(ctx) {
 function buildStudentFile(ctx) {
   const student = AppData.students.find(s => String(s.id) === String(ctx.studentId));
   if (!student) return { columns: [{ key: 'empty', label: 'اختر دارساً' }], rows: [], summary: [{ label: 'تنبيه', value: 'اختر دارساً لعرض التقرير' }] };
-  const r = TermPerformance.calculate(student, ctx.termId);
-  const savedRecord = TermPerformance.resultEntry(student, ctx.termId) || null;
+  const canonical = ResultEngine.resultView(student, ctx.termId, { withLive: true });
+  const r = canonical.live;
+  const savedRecord = canonical.saved || null;
+  const displayed = canonical.view;
+  const sections = displayed.sections || {};
+  const attView = sections.attendance || {};
+  const spiView = sections.spiritual || {};
+  const workView = sections.yearWork || {};
+  const gatesView = displayed.gates || {};
+  const statusView = TermPerformance.finalStatus(student, {
+    resultStatus: canonical.status,
+    examEntry: Boolean(gatesView.examEntry),
+    service: Boolean(gatesView.service)
+  });
+  const examSubjects = Array.isArray(sections.exams?.subjects) ? sections.exams.subjects : [];
   const policyUsed = savedRecord?.policyUsed || null;
-  const setBy = policyUsed?.setBy || { name: r.policy?.capturedBy || '', roleLabel: r.policy?.capturedByRoleLabel || '' };
+  const setBy = policyUsed?.setBy || r.policyUsed?.setBy || { name: r.policy?.capturedBy || '', roleLabel: r.policy?.capturedByRoleLabel || '' };
   const setByLine = setBy.name ? `${setBy.name}${setBy.roleLabel ? ` (${setBy.roleLabel})` : ''}` : '—';
   const approverLine = savedRecord?.approvedBy
     ? `${savedRecord.approvedBy}${savedRecord.approvedByRoleLabel ? ` (${savedRecord.approvedByRoleLabel})` : ''}`
@@ -911,13 +955,13 @@ function buildStudentFile(ctx) {
   }));
   return {
     summary: [
-      { label: 'الحضور', value: `${r.attendanceScorePercent}%` },
-      { label: 'النوتة الروحية', value: `${r.spiritualCommitment}%` },
-      { label: 'أعمال السنة', value: `${r.courseworkPercent}%` },
+      { label: 'الحضور', value: `${attView.percent}%` },
+      { label: 'النوتة الروحية', value: `${spiView.overall}%` },
+      { label: 'أعمال السنة', value: `${workView.percent}%` },
       { label: 'الامتحانات', value: r.examMax ? `${r.examPercent}%` : '—' },
-      { label: 'دخول الامتحان', value: r.examEligibility?.eligible ? 'يدخل الامتحان' : 'ممنوع' },
-      { label: 'أهلية الخدمة', value: r.serviceEligibility?.eligible ? 'أهل الخدمة' : 'غير أهل للخدمة' },
-      { label: 'الموقف النهائي', value: r.finalStatus.label },
+      { label: 'دخول الامتحان', value: gatesView.examEntry ? 'يدخل الامتحان' : 'ممنوع' },
+      { label: 'أهلية الخدمة', value: gatesView.service ? 'أهل الخدمة' : 'غير أهل للخدمة' },
+      { label: 'الموقف النهائي', value: statusView.label },
       { label: 'الحدود المطبقة', value: (typeof ResultEngine !== 'undefined' && ResultEngine.policySummary(policyUsed)) || '—' },
       { label: 'ضبط سياسة الترم', value: setByLine },
       { label: 'الاعتماد', value: approverLine }
@@ -1092,11 +1136,12 @@ function buildGraduationCandidates(ctx) {
     const isGrad = s.status === 'خريج' || s.status === 'متخرج';
     return allBooks && !isGrad;
   }).map(s => {
-    const r = TermPerformance.calculate(s, ctx.termId);
+    const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const gate = resolved.useSaved ? (resolved.saved.examEligibility || resolved.live?.examEligibility || {}) : (resolved.live?.examEligibility || {});
     const reqBooks = 'مستوفى';
-    const reqAttendance = r.examEligibility?.attendance?.passed ? 'مستوفى' : 'ناقص';
-    const reqCoursework = r.serviceEligibility?.eligible ? 'مستوفى' : 'ناقص';
-    const reqSpiritual = r.examEligibility?.spiritual?.passed ? 'مستوفى' : 'ناقص';
+    const reqAttendance = gate.attendance?.passed ? 'مستوفى' : 'ناقص';
+    const reqCoursework = resolved.view.gates?.service ? 'مستوفى' : 'ناقص';
+    const reqSpiritual = gate.spiritual?.passed ? 'مستوفى' : 'ناقص';
     const complete = [reqAttendance, reqCoursework, reqSpiritual].every(v => v === 'مستوفى');
     return {
       id: s.id, name: s.name, batch: reportsBatchOf(s) || '—', books: reqBooks,
@@ -1165,16 +1210,21 @@ function buildStruggling(ctx) {
   const list = reportsFilterStudents(ctx);
   const rows = [];
   list.forEach(s => {
-    const r = TermPerformance.calculate(s, ctx.termId);
+    const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const view = resolved.view;
+    const gate = resolved.useSaved ? (resolved.saved.examEligibility || resolved.live?.examEligibility || {}) : (resolved.live?.examEligibility || {});
+    const att = view.sections?.attendance || {};
+    const work = view.sections?.yearWork || {};
+    const spiritual = view.sections?.spiritual || {};
     const weak = [];
-    if (!r.examEligibility?.attendance?.passed) weak.push('حضور');
-    if (!r.serviceEligibility?.eligible) weak.push('أعمال السنة');
-    if (!r.examEligibility?.spiritual?.passed) weak.push('النوتة الروحية');
-    if (!r.examMax && r.attendanceScorePercent >= Number(success.minExamEntryPercent)) weak.push('لم يدخل الامتحان');
+    if (!gate.attendance?.passed) weak.push('حضور');
+    if (!view.gates?.service) weak.push('أعمال السنة');
+    if (!gate.spiritual?.passed) weak.push('النوتة الروحية');
+    if (!resolved.live?.examMax && Number(att.percent) >= Number(success.minExamEntryPercent)) weak.push('لم يدخل الامتحان');
     if (weak.length) rows.push({
       id: s.id, name: s.name, book: reportsBookOf(s) || '—',
-      attendance: `${r.attendanceScorePercent}%`, coursework: `${r.courseworkPercent}%`,
-      spiritual: `${r.spiritualCommitment}%`, weak: weak.join(' • ')
+      attendance: `${att.percent ?? '—'}%`, coursework: `${work.percent ?? '—'}%`,
+      spiritual: `${spiritual.overall ?? '—'}%`, weak: weak.join(' • ')
     });
   });
   return {
@@ -1194,7 +1244,12 @@ function buildPassFail(ctx) {
     const list = AppData.students.filter(s => reportsBookOf(s) === book && s.status !== 'خريج');
     let passed = 0, incomplete = 0, pending = 0;
     list.forEach(s => {
-      const key = TermPerformance.calculate(s, ctx.termId).finalStatus.key;
+      const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+      const key = TermPerformance.finalStatus(s, {
+        resultStatus: resolved.status,
+        examEntry: Boolean(resolved.view.gates?.examEntry),
+        service: Boolean(resolved.view.gates?.service)
+      }).key;
       if (key === 'passed') passed++;
       else if (key === 'incomplete') incomplete++;
       else pending++;
@@ -1338,31 +1393,34 @@ function reportsCollectCases(ctx) {
   const list = reportsFilterStudents(ctx);
   const cases = [];
   list.forEach(s => {
-    const r = TermPerformance.calculate(s, ctx.termId);
+    const resolved = ResultEngine.resultView(s, ctx.termId, { withLive: true });
+    const view = resolved.view;
+    const gate = resolved.useSaved ? (resolved.saved.examEligibility || resolved.live?.examEligibility || {}) : (resolved.live?.examEligibility || {});
+    const att = view.sections?.attendance || {};
     const a = AttendanceEngine.calculate(AppData.attendance, s.id, ctx.termId);
     const base = { id: s.id, name: s.name, book: reportsBookOf(s) || '—' };
 
     const notEligible = [];
-    if (!r.examEligibility?.eligible) {
-      if (!r.examEligibility?.attendance?.passed) notEligible.push(`نقاط الحضور ${r.attendanceScorePercent}% أقل من ${examEntryRequired}%`);
-      if (!r.examEligibility?.spiritual?.passed) {
-        const short = (r.examEligibility?.spiritual?.items || []).filter(item => !item.passed);
+    if (!gate.eligible) {
+      if (!gate.attendance?.passed) notEligible.push(`نقاط الحضور ${att.percent}% أقل من ${examEntryRequired}%`);
+      if (!gate.spiritual?.passed) {
+        const short = (gate.spiritual?.items || []).filter(item => !item.passed);
         notEligible.push(short.length
           ? `النوتة: ${short.map(item => (item.passLine ? `${item.label} ${item.percent}% (${item.done}/${item.passLine})` : `${item.label} ${item.percent}%`)).join('، ')} تحت الحد`
-          : `النوتة الروحية ممنوعة: ${(r.examEligibility?.spiritual?.streakMonths || []).join('، ') || 'ثلاثة أشهر بلا تقديم'}`);
+          : `النوتة الروحية ممنوعة: ${(gate.spiritual?.streakMonths || []).join('، ') || 'ثلاثة أشهر بلا تقديم'}`);
       }
     }
     if (notEligible.length) {
       cases.push({ ...base, category: 'غير مؤهل', priority: 'عالية', reason: notEligible.join(' • '), action: 'متابعة سبب عدم الأهلية قبل الامتحان' });
-    } else if (!r.examEligibility?.attendance?.passed) {
-      cases.push({ ...base, category: 'غير مؤهل', priority: 'عالية', reason: `الحضور ${r.attendanceScorePercent}% أقل من حد دخول الامتحان ${examEntryRequired}%`, action: 'استكمال متطلبات دخول الامتحان' });
+    } else if (!gate.attendance?.passed) {
+      cases.push({ ...base, category: 'غير مؤهل', priority: 'عالية', reason: `الحضور ${att.percent}% أقل من حد دخول الامتحان ${examEntryRequired}%`, action: 'استكمال متطلبات دخول الامتحان' });
     }
 
     const weak = [];
-    if (!r.examEligibility?.attendance?.passed) weak.push('الحضور');
-    if (!r.serviceEligibility?.eligible) weak.push('أعمال السنة');
-    if (!r.examEligibility?.spiritual?.passed) weak.push('النوتة الروحية');
-    if (!r.examMax && r.attendanceScorePercent >= examEntryRequired) weak.push('لم يدخل الامتحان');
+    if (!gate.attendance?.passed) weak.push('الحضور');
+    if (!view.gates?.service) weak.push('أعمال السنة');
+    if (!gate.spiritual?.passed) weak.push('النوتة الروحية');
+    if (!resolved.live?.examMax && Number(att.percent) >= examEntryRequired) weak.push('لم يدخل الامتحان');
     if (weak.length) cases.push({ ...base, category: 'متعثر', priority: 'عالية', reason: weak.join(' • '), action: 'خطة متابعة فردية' });
 
     if (a.needsWarning || a.remainingConsecutive <= 1 || a.remainingInterrupted <= 1) {

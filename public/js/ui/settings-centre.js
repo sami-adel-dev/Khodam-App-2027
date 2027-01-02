@@ -8,6 +8,40 @@
 const SettingsCentre = (() => {
   const CENTRE_TAB = '__centre__';
   const ADVANCED_TAB = '__advanced__';
+  const LAST_TAB_KEY = 'khodam_settings_last_tab_v1';
+  let _lastTabKey = '';
+  let _lastTabReady = false;
+
+  function loadLastTab() {
+    if (_lastTabReady) return _lastTabKey;
+    _lastTabReady = true;
+    try { _lastTabKey = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(LAST_TAB_KEY)) || ''; }
+    catch { _lastTabKey = ''; }
+    return _lastTabKey;
+  }
+  function rememberTab(key) {
+    _lastTabKey = key || '';
+    _lastTabReady = true;
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      if (_lastTabKey) sessionStorage.setItem(LAST_TAB_KEY, _lastTabKey);
+      else sessionStorage.removeItem(LAST_TAB_KEY);
+    }
+    catch { /* التخزين غير متاح */ }
+  }
+  /* التاب المحفوظ لا يُستعاد إلا لو ما زال قسمًا ظاهرًا لدوره */
+  function restorableTab(key) {
+    if (!key) return null;
+    if (key === CENTRE_TAB || key === ADVANCED_TAB) return key;
+    const unit = unitOfTabKey(key);
+    return unit && visibleUnits().includes(unit) ? key : null;
+  }
+  function activeTabKey() {
+    const stored = (typeof State !== 'undefined') ? State.getDashTab('system_tab', null) : null;
+    if (stored === CENTRE_TAB || stored === ADVANCED_TAB) return stored;
+    if (stored && unitOfTabKey(stored)) return stored;
+    return restorableTab(loadLastTab()) || CENTRE_TAB;
+  }
 
   const settings = () => (typeof AppData !== 'undefined' && AppData.settings) ? AppData.settings : {};
   const esc = value => (typeof Helpers !== 'undefined' ? Helpers.escapeHtml(value) : String(value ?? ''));
@@ -19,7 +53,12 @@ const SettingsCentre = (() => {
   };
   const user = () => (typeof State !== 'undefined' ? State.currentUser : null);
   const role = () => String(user()?.data?.role || user()?.role || '');
-  const isPriest = () => role() === 'priest' || role() === 'dev' || role() === 'developer';
+  const isPriest = () => {
+    if (isDeveloper()) return false;
+    if (role() === 'priest') return true;
+    try { return typeof Helpers !== 'undefined' && typeof Helpers.isFatherPriest === 'function' && Helpers.isFatherPriest(user()?.data || user()); }
+    catch { return false; }
+  };
   function isDeveloper() {
     try {
       if (typeof State === 'undefined' || typeof Helpers === 'undefined' || typeof Helpers.isDeveloper !== 'function') return false;
@@ -51,14 +90,27 @@ const SettingsCentre = (() => {
   function termStatus() {
     const term = currentTerm();
     const phase = termPhase(term);
-    if (!term) return phase;
-    let approval = '';
+    if (!term) return { ...phase, approved: false, approvalState: null };
+    /* الطور الزمني وحالة الاعتماد شيئان: الـcode طور (جارٍ/قادم/منتهٍ)، والاعتماد
+       من حالة إصدار الترم. المعتمد جاهز ولو معه تعديل ينتظر القرار أو لم يبدأ أثره
+       بعد — فلا يبقى قسم «مسودة» أبدًا والترم معتمد. نص الحالة من ValueState وحده. */
+    let rawStatus = '';
     try {
-      if (typeof TermSettings !== 'undefined' && typeof TermSettings.statusOf === 'function' && TermSettings.statusOf(term.id) !== 'approved') {
-        approval = 'إعداداته غير معتمدة';
-      }
-    } catch { approval = ''; }
-    return { code: phase.code, label: `${term.termLabel || term.id} · ${phase.label}`, short: phase.label, approval };
+      rawStatus = (typeof TermSettings !== 'undefined' && typeof TermSettings.statusOf === 'function')
+        ? String(TermSettings.statusOf(term.id) || '') : '';
+    } catch { rawStatus = ''; }
+    const approved = ['approved', 'change_pending', 'scheduled'].includes(rawStatus);
+    const approvalState = (rawStatus && typeof ValueState !== 'undefined' && typeof ValueState.stateOfTerm === 'function')
+      ? ValueState.stateOfTerm(term.id) : null;
+    return {
+      code: phase.code,
+      label: `${term.termLabel || term.id} · ${phase.label}`,
+      short: phase.label,
+      approved,
+      rawStatus,
+      approvalState,
+      approval: approved ? '' : (approvalState ? approvalState.label : '')
+    };
   }
   function lookupStats() {
     const lists = (typeof SettingsRegistry !== 'undefined' && typeof SettingsRegistry.lookupKeys === 'function') ? SettingsRegistry.lookupKeys() : [];
@@ -178,7 +230,7 @@ const SettingsCentre = (() => {
         const focus = currentTerm() || upcomingTerm();
         const checks = academicChecks(focus);
         const missing = checks.filter(item => !item.ok).length;
-        const approved = status.code === 'approved';
+        const approved = status.approved === true;
         return {
           count: terms.length,
           countText: ArCount.label(terms.length, 'term'),
@@ -191,7 +243,9 @@ const SettingsCentre = (() => {
             /* ترمات متوازية: كل كتاب بترمه، فالبطاقة تقولهم كلهم بدل واحد */
             ...(parallelTerms().length > 1
               ? [`ترمات متوازية: ${parallelTerms().map(term => `${term.studyBook || 'بلا كتاب'} (${term.termLabel || term.id})`).join(' · ')}`]
-              : [])
+              : []),
+            /* معتمد ومعه مسودة: البطاقة جاهزة وتقول إن تعديلًا ينتظر القرار */
+            ...(status.rawStatus === 'change_pending' && status.approvalState ? [status.approvalState.label] : [])
           ] : ['لا ترم في التقويم'],
           gap: missing ? `${ArCount.label(missing, 'field')} ناقصة قبل الاعتماد` : '',
           lastModifiedAt: unitLastChange('academic')
@@ -241,7 +295,7 @@ const SettingsCentre = (() => {
         const status = termStatus();
         const term = currentTerm();
         const values = policyValues(term?.id || termId());
-        const approved = status.code === 'approved';
+        const approved = status.approved === true;
         return {
           count: 4,
           countText: `${ArCount.number(4)} أقسام`,
@@ -350,16 +404,40 @@ const SettingsCentre = (() => {
   function notices() {
     const out = [];
     const status = termStatus();
-    if (status.code !== 'approved' && status.code !== 'scheduled') {
-      out.push({ tone: 'danger', unit: 'academic', title: 'سياسات الترم الحالي غير معتمدة', text: status.label });
+    if (!status.approved) {
+      out.push({
+        tone: 'danger', unit: 'academic', tab: 'term',
+        title: 'سياسات الترم الحالي غير معتمدة',
+        text: status.label,
+        reason: 'إعدادات الترم غير المعتمدة لا تسري على الدارسين ولا تفتح الامتحانات.',
+        action: 'اعتمد إعدادات الترم من قسم الإدارة الأكاديمية.'
+      });
     }
     const stats = lookupStats();
-    if (stats.retired) out.push({ tone: 'warn', unit: 'lists', title: 'قيم موقوفة في القوائم', text: `${stats.retired} قيمة موقوفة` });
+    if (stats.retired) {
+      out.push({
+        tone: 'warn', unit: 'lists', tab: 'lookups',
+        title: 'قيم موقوفة في القوائم',
+        text: `${stats.retired} قيمة موقوفة`,
+        reason: 'القيم الموقوفة لا تظهر في الاختيارات الجديدة لكنها باقية في السجلات القديمة.',
+        action: 'راجع القوائم لتفعيلها أو إبقائها موقوفة.'
+      });
+    }
     if (typeof SettingsDraft !== 'undefined' && typeof SettingsDraft.pendingFor === 'function') {
       const pending = SettingsDraft.pendingFor(user()).length;
-      if (pending) out.push({ tone: 'info', unit: 'policies', title: 'تعديلات إعدادات بانتظار قرار', text: `${pending} طلبًا` });
+      if (pending) {
+        out.push({
+          tone: 'info', unit: 'policies', tab: '',
+          title: 'تعديلات إعدادات بانتظار قرار',
+          text: `${pending} طلبًا`,
+          reason: 'تعديلات مقترحة لم تُعتمد بعد ولا تسري على أحد.',
+          action: 'راجعها واتخذ قرارك من مركز الاعتمادات.',
+          go: "State.setTab('approvals')"
+        });
+      }
     }
-    return out;
+    const rank = { danger: 0, warn: 1, info: 2 };
+    return out.sort((a, b) => (rank[a.tone] ?? 3) - (rank[b.tone] ?? 3));
   }
 
   function recentLogs() {
@@ -378,7 +456,7 @@ const SettingsCentre = (() => {
   /* ---------------- رأس الشاشة ---------------- */
   function screenHead() {
     if (isPriest()) return null;
-    const active = (typeof State !== 'undefined') ? State.getDashTab('system_tab', CENTRE_TAB) : CENTRE_TAB;
+    const active = activeTabKey();
     const unit = active && active !== CENTRE_TAB && active !== ADVANCED_TAB ? unitOfTabKey(active) : null;
     if (unit) {
       return { title: unit.title, subtitle: `${unit.desc} · ${unit.writer || ''}`.trim(), actionsHtml: '' };
@@ -410,24 +488,130 @@ const SettingsCentre = (() => {
     backup: { label: 'يحتاج نسخة', chip: 'warn' }
   };
 
+  /* حالة موحّدة للقسم: لون + أيقونة + نص، من النموذج المشترك (ValueState/UI) */
+  const UNIT_FILTERS = [
+    { key: 'all', label: 'الكل' },
+    { key: 'needs_setup', label: 'يحتاج إعدادًا' },
+    { key: 'draft', label: 'مسودة' },
+    { key: 'pending', label: 'بانتظار الاعتماد' },
+    { key: 'approved', label: 'معتمد' }
+  ];
+  const UNIT_STATE_BADGES = {
+    approved: { label: 'معتمد', icon: '✅', cls: 'vs-ok' },
+    pending: { label: 'بانتظار الاعتماد', icon: '⏳', cls: 'vs-warn' },
+    draft: { label: 'مسودة', icon: '📝', cls: 'vs-warn' },
+    needs_setup: { label: 'يحتاج إعدادًا', icon: '⚠️', cls: 'vs-bad' }
+  };
+  /* مفاتيح الإعدادات وطلبات الاعتماد التي تنتمي لكل وحدة: منها يُحسب «تعديلات معلّقة» */
+  const UNIT_SETTING_KEYS = {
+    academic: ['totalWeeks', 'totalLectures', 'lecturesPerWeek', 'curriculum', 'curriculumMatrix', 'excludedWeeks', 'termCatalog', 'activeTermId', 'currentWeek', 'academicStructure'],
+    curriculum: ['subjects', 'books', 'bookCycles', 'academicStructure'],
+    policies: ['successPolicy', 'spiritualPolicy', 'delayPolicy', 'gradingWeights', 'courseworkTypes', 'courseworkBonus', 'courseworkPsalmsSchedule', 'courseworkLessonPolicy', 'courseworkPsalmsStartTermMonth', 'attendancePoliciesByTerm', 'attendancePolicy', 'totalEvaluations'],
+    lists: ['lookups', 'studentStatuses', 'statuses', 'books', 'batchYears', 'schoolYears', 'genders', 'deaconRanks'],
+    service: ['serviceInfo', 'centerName', 'churchInfo', 'displaySettings', 'reportAccess'],
+    maintenance: []
+  };
+  const UNIT_REQUEST_TYPES = {
+    academic: ['term_settings_midterm', 'exam_schedule'],
+    curriculum: [], policies: [], lists: [], service: [], maintenance: []
+  };
+
+  function pendingEditsFor(unitId) {
+    let count = 0;
+    try {
+      const drafts = (typeof AppData !== 'undefined' && Array.isArray(AppData.settingsDrafts)) ? AppData.settingsDrafts : [];
+      const keys = UNIT_SETTING_KEYS[unitId] || [];
+      count += drafts.filter(item => item && ['pending_manager', 'pending_priest'].includes(String(item.status || ''))
+        && keys.includes(String(item.key || ''))).length;
+    } catch (_) { /* الحساب مساعد للعرض فقط */ }
+    try {
+      if (typeof ApprovalCenter !== 'undefined' && typeof ApprovalCenter.getPendingRequests === 'function') {
+        const types = UNIT_REQUEST_TYPES[unitId] || [];
+        if (types.length) {
+          count += ApprovalCenter.getPendingRequests().filter(req => req && types.includes(String(req.operationType || ''))).length;
+        }
+      }
+    } catch (_) { /* الحساب مساعد للعرض فقط */ }
+    return count;
+  }
+
+  function unitStatusKey(unit, state, pending) {
+    const s = state || safeState(unit);
+    const count = pending === undefined ? pendingEditsFor(unit && unit.id) : pending;
+    if (count > 0) return 'pending';
+    if (s.statusKind === 'attention' || s.statusKind === 'backup') return 'needs_setup';
+    if (s.statusKind === 'draft') return 'draft';
+    if (s.statusKind === 'ready') return 'approved';
+    return s.tone === 'ok' ? 'approved' : 'needs_setup';
+  }
+
+  let _unitFilter = 'all';
+
+  function filterBar() {
+    const units = visibleUnits();
+    const counts = { all: units.length, needs_setup: 0, draft: 0, pending: 0, approved: 0 };
+    units.forEach(unit => {
+      const cat = unitStatusKey(unit, safeState(unit));
+      if (counts[cat] !== undefined) counts[cat] += 1;
+    });
+    const chips = UNIT_FILTERS.map(item => `<button type="button" class="chip settings-unit-filter unit-filter-${item.key} ${_unitFilter === item.key ? 'on' : ''}" data-filter="${item.key}" aria-pressed="${_unitFilter === item.key ? 'true' : 'false'}" onclick="SettingsCentre.setUnitFilter('${item.key}')">${esc(item.label)} <span class="filter-count">${ArCount.number(counts[item.key] || 0)}</span></button>`).join('');
+    return `<div class="settings-unit-filters" id="settingsUnitFilters" role="toolbar" aria-label="تصفية الأقسام حسب حالتها">${chips}</div>`;
+  }
+
+  function filteredUnits() {
+    const list = visibleUnits();
+    if (_unitFilter === 'all') return list;
+    return list.filter(unit => unitStatusKey(unit, safeState(unit)) === _unitFilter);
+  }
+
+  function unitsGridHtml() {
+    const list = filteredUnits();
+    if (!list.length) {
+      return `<div class="empty-state settings-units-empty">لا أقسام في هذه الحالة الآن.
+        <button type="button" class="btn btn-ghost btn-sm" onclick="SettingsCentre.setUnitFilter('all')">عرض كل الأقسام</button></div>`;
+    }
+    return list.map(unit => renderUnitCard(unit)).join('');
+  }
+
+  function setUnitFilter(key) {
+    _unitFilter = UNIT_FILTERS.some(item => item.key === key) ? key : 'all';
+    if (typeof document !== 'undefined') {
+      document.querySelectorAll('#settingsUnitFilters .settings-unit-filter').forEach(chip => {
+        const on = chip.getAttribute('data-filter') === _unitFilter;
+        chip.classList.toggle('on', on);
+        chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      const grid = document.getElementById('settingsUnitsGrid');
+      if (grid) { grid.innerHTML = unitsGridHtml(); return true; }
+    }
+    if (typeof renderApp === 'function') renderApp();
+    return true;
+  }
+
   function renderUnitCard(unit) {
     const state = safeState(unit);
+    const pending = pendingEditsFor(unit.id);
+    const cat = unitStatusKey(unit, state, pending);
+    const badge = UNIT_STATE_BADGES[cat];
     const kind = STATUS_META[state.statusKind] ? state.statusKind : (state.tone === 'ok' ? 'ready' : 'draft');
-    const meta = STATUS_META[kind];
     const facts = (state.facts || []).filter(Boolean);
-    const when = state.lastModifiedAt ? `آخر تعديل ${shortDate(state.lastModifiedAt)}` : 'لا تغيير مسجَّل';
-    return `<div class="card unit-card-v2 unit-${kind}" onclick="SettingsCentre.openUnit('${unit.id}')">
+    const whenText = state.lastModifiedAt ? `آخر تعديل ${shortDate(state.lastModifiedAt)}` : 'لا تغيير مسجَّل';
+    return `<div class="card unit-card-v2 unit-${kind} unit-cat-${cat}" data-unit="${unit.id}" data-state="${cat}" onclick="SettingsCentre.openUnit('${unit.id}')">
       <div class="unit-top">
         <div class="card-title unit-card-title">${unitIcon(unit.icon)} ${esc(unit.title)}</div>
         <div class="num-badge">${unit.num}</div>
-        <span class="chip ${meta.chip}">${meta.label}</span>
+        <span class="value-badge ${badge.cls} unit-badge">${badge.icon} ${esc(badge.label)}</span>
       </div>
+      <div class="unit-desc">${esc(unit.desc || '')}</div>
       <div class="unit-lines">
-        ${facts.map(line => `<div class="line"><span class="sub-note">${esc(line)}</span></div>`).join('')}
+        ${facts.slice(0, 2).map(line => `<div class="line"><span class="sub-note">${esc(line)}</span></div>`).join('')}
       </div>
-      ${state.gap ? `<div class="unit-gap">${esc(state.gap)}</div>` : ''}
+      <div class="unit-meta-row">
+        <span class="unit-pending ${pending ? 'has-pending' : ''}">${pending ? `⏳ ${ArCount.number(pending)} تعديل معلّق` : 'لا تعديلات معلّقة'}</span>
+        ${state.gap ? `<span class="unit-gap">${esc(state.gap)}</span>` : ''}
+      </div>
       <div class="unit-card-foot">
-        <span class="unit-when">${esc(when)}</span>
+        <span class="unit-when">${esc(whenText)}</span>
         <button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation();SettingsCentre.openUnit('${unit.id}')">افتح القسم ←</button>
         ${unit.door && typeof isDeveloper === 'function' && isDeveloper()
           ? `<button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation();SettingsCentre.openUnit('${unit.id}')">افتح ${esc(unit.door.label)} ←</button>`
@@ -465,29 +649,33 @@ const SettingsCentre = (() => {
       return state.statusKind && state.statusKind !== 'ready';
     });
     const status = termStatus();
+    const legend = typeof UI !== 'undefined' && typeof UI.valueLegend === 'function' ? UI.valueLegend() : '';
     return `<div class="settings-status-strip">
       <span class="chip ${attention.length ? 'warn' : 'ok'}">${sectionAttentionLabel(attention.length)}</span>
-      <span class="chip ${status.code === 'approved' ? 'ok' : 'gold'}">${esc(status.label)}</span>
+      <span class="chip ${status.approved ? 'ok' : 'gold'}">${esc(status.label)}</span>
       <span class="spacer"></span>
       <div class="settings-search-wrap settings-toolbar-search">
         <input type="search" id="settingsQuickSearch" class="settings-search-input" data-no-dirty="1" placeholder="ابحث عن إعداد…" oninput="SettingsCentre.filterSearch(this.value)">
         <div id="settingsQuickResults" class="settings-search-results hidden"></div>
       </div>
-    </div>`;
+    </div>${legend ? `<div class="mt-1">${legend}</div>` : ''}`;
   }
 
-  /* شريط تنبيه واحد: أهم ما يمنع بدء التشغيل، ومعه باب استكماله */
+  /* شريط تنبيه واحد: أهم ما يمنع بدء التشغيل، ومعه سببه والإجراء المطلوب وباب استكماله */
   function alertBand() {
     const list = notices();
     if (!list.length) return '';
     const first = list[0];
     const rest = list.length - 1;
-    return `<div class="v5-alert">
+    const open = first.go || `SettingsCentre.openUnit('${first.unit}'${first.tab ? `,'${first.tab}'` : ''})`;
+    return `<div class="v5-alert" role="alert">
       <div class="v5-alert-body">
         <div class="t">${esc(first.title)}</div>
         <div class="d">${esc(first.text)}${rest ? ` · و${rest === 1 ? 'تنبيه آخر' : `${ArCount.number(rest)} تنبيهات أخرى`} في الأقسام المعلَّمة` : ''}</div>
+        ${first.reason ? `<div class="alert-reason">السبب: ${esc(first.reason)}</div>` : ''}
+        ${first.action ? `<div class="alert-action">الإجراء المطلوب: ${esc(first.action)}</div>` : ''}
       </div>
-      <button type="button" class="btn btn-primary btn-sm" onclick="SettingsCentre.openUnit('${first.unit}')">استكمل</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="${open}">استكمل</button>
     </div>`;
   }
 
@@ -513,12 +701,12 @@ const SettingsCentre = (() => {
 
   /* السطح المتقدم: كل الأقسام */
   function renderAdvanced() {
-    const units = visibleUnits();
     return `
       ${statusStrip()}
       ${alertBand()}
-      <div class="grid3 settings-units-grid">
-        ${units.map(unit => renderUnitCard(unit)).join('')}
+      ${filterBar()}
+      <div class="grid3 settings-units-grid" id="settingsUnitsGrid">
+        ${unitsGridHtml()}
       </div>
       <div class="mt-2">${changesCard()}</div>
       ${proposeCard()}`;
@@ -532,52 +720,66 @@ const SettingsCentre = (() => {
     State.setTab('reports');
   }
 
-  /* سطح الأب الكاهن: قراراته أولًا، ثم الأقسام */
+  /* سطح الأب الكاهن: حالة النظام أولًا، ثم قراراته، ثم أهم تنبيه تشغيلي، ثم الأقسام */
   function decisions() {
     const out = [];
     if (typeof SettingsDraft !== 'undefined' && typeof SettingsDraft.pendingFor === 'function') {
       SettingsDraft.pendingFor(user()).slice(0, 5).forEach(item => {
+        /* حالة الاقتراح وموضع القيمة من النموذج الموحد، لا نص مكتوب هنا */
+        const state = (typeof ValueState !== 'undefined' && typeof ValueState.stateOfSettingsDraft === 'function')
+          ? ValueState.stateOfSettingsDraft(item.status) : null;
+        const proposed = (typeof ValueState !== 'undefined') ? ValueState.POSITION_LABELS.proposed : '';
+        const isObject = item.value !== null && typeof item.value === 'object';
         out.push({
           title: item.label || item.key,
           why: item.proposedBy || '—',
-          detail: typeof item.value === 'object' ? 'قيمة مقترحة' : String(item.value),
-          action: `SettingsDraft.approve('${item.id}')`,
-          actionLabel: 'اعتماد'
+          detail: isObject ? proposed : (proposed ? `${proposed}: ${String(item.value)}` : String(item.value)),
+          badge: (state && typeof UI !== 'undefined' && typeof UI.valueBadge === 'function') ? UI.valueBadge({ state }) : '',
+          urgency: 'normal',
+          action: "State.setTab('approvals')",
+          actionLabel: 'مراجعة'
         });
       });
     }
     if (typeof ApprovalCenter !== 'undefined' && typeof ApprovalCenter.getPendingRequests === 'function') {
       ApprovalCenter.getPendingRequests().slice(0, 5).forEach(request => {
+        const meta = (typeof ApprovalCenter.typeMeta === 'function') ? ApprovalCenter.typeMeta(request) : { label: request.senderUnit || '', icon: '📋' };
+        const urgency = (typeof ApprovalCenter.urgencyOf === 'function') ? ApprovalCenter.urgencyOf(request) : null;
         out.push({
           title: request.operationLabel || 'طلب اعتماد',
           why: request.requesterName || '—',
-          detail: request.senderUnit || '',
-          action: `State.setTab('approvals')`,
+          detail: `${meta.icon || ''} ${meta.label || ''}${urgency ? ` · ⏱ ${urgency.label}` : ''}`.trim(),
+          urgency: urgency ? urgency.key : 'normal',
+          action: "State.setTab('approvals')",
           actionLabel: 'مراجعة'
         });
       });
     }
-    return out;
+    const order = { urgent: 0, soon: 1, normal: 2 };
+    return out.sort((a, b) => (order[a.urgency || 'normal'] ?? 2) - (order[b.urgency || 'normal'] ?? 2));
   }
 
   function renderPriestSurface() {
     const list = decisions();
     const body = list.length
-      ? list.map(item => `<div class="notice-item notice-info">
-          <div class="notice-title">${esc(item.title)}</div>
+        ? list.map(item => `<div class="notice-item notice-info">
+          <div class="notice-title">${esc(item.title)}${item.badge ? ` ${item.badge}` : ''}</div>
           <div class="notice-text">${esc(item.why)} — ${esc(item.detail)}</div>
           <button type="button" class="btn btn-primary btn-sm" onclick="${item.action}">${esc(item.actionLabel)}</button>
         </div>`).join('')
       : '<div class="info-msg">لا قرارات مطلوبة الآن.</div>';
     return `
-      <div class="card mb-2">
+      ${statusStrip()}
+      <div class="card mb-2 priest-decisions-card">
         <div class="card-title">⚖️ ما يحتاج قرارك ${typeof helpLink === 'function' ? helpLink('staff-settings') : ''}</div>
         <div class="gold-line"></div>
         <div class="mt-2">${body}</div>
+        <div class="mt-2"><button type="button" class="btn btn-outline btn-sm" onclick="State.setTab('approvals')">فتح مركز الاعتمادات ←</button></div>
       </div>
-      ${statusStrip()}
-      <div class="grid3 settings-units-grid">
-        ${visibleUnits().map(unit => renderUnitCard(unit)).join('')}
+      ${alertBand()}
+      ${filterBar()}
+      <div class="grid3 settings-units-grid" id="settingsUnitsGrid">
+        ${unitsGridHtml()}
       </div>
       <div class="mt-2">${changesCard()}</div>`;
   }
@@ -608,31 +810,75 @@ const SettingsCentre = (() => {
 
   function renderUnitShell(unit, activeTab) {
     const tab = unit.tabs.find(item => item.key === activeTab) || unit.tabs[0];
-    const tabs = unit.tabs.length > 1
-      ? `<div class="tabs nested-tabs">${unit.tabs.map(item => `<button class="${item.key === tab.key ? 'active' : ''}" onclick="SettingsCentre.openTab('${item.key}')">${item.icon || ''} ${esc(item.label)}</button>`).join('')}</div>`
+    const meta = safeState(unit);
+    const last = unitLastChange(unit.id);
+    const tabsNav = unit.tabs.length > 1
+      ? `<nav class="settings-workspace-tabs" aria-label="أقسام ${esc(unit.title)}">
+          ${unit.tabs.map(item => `<button type="button" class="settings-workspace-tab ${item.key === tab.key ? 'active' : ''}" ${item.key === tab.key ? 'aria-current="page"' : ''} onclick="SettingsCentre.openTab('${item.key}')">${item.icon || ''} <span>${esc(item.label)}</span></button>`).join('')}
+        </nav>`
       : '';
+    const tabSelect = unit.tabs.length > 1
+      ? `<label class="settings-workspace-select-wrap">
+          <span>القسم الداخلي</span>
+          <select id="settingsUnitTabSelect" class="settings-workspace-select" onchange="SettingsCentre.openTab(this.value)">
+            ${unit.tabs.map(item => `<option value="${item.key}" ${item.key === tab.key ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
+          </select>
+        </label>`
+      : '';
+    const details = `<details class="unit-more settings-advanced-details">
+        <summary>تفاصيل متقدمة</summary>
+        <div class="settings-advanced-body">
+          <div class="line"><span>الحالة</span><strong>${esc(meta.status || '—')}</strong></div>
+          <div class="line"><span>العناصر</span><strong>${esc(meta.countText || '—')}</strong></div>
+          ${(meta.facts || []).map(line => `<div class="line"><span class="sub-note">${esc(line)}</span></div>`).join('')}
+          <div class="line"><span>آخر تعديل</span><strong>${esc(last ? when(last) : 'لا تغيير مسجَّل')}</strong></div>
+          ${unit.writer ? `<div class="unit-writer">✍️ ${esc(unit.writer)}</div>` : ''}
+        </div>
+      </details>`;
     return `
-      <div class="settings-breadcrumb">
-        <button type="button" class="link-btn" onclick="SettingsCentre.back()">← مركز الإعدادات</button>
-        <span class="sep">/</span>
-        <span class="badge badge-gold">${unit.num}</span>
-        <strong>${esc(unit.title)}</strong>
-        ${unit.writer ? `<span class="badge badge-info">✍️ ${esc(unit.writer)}</span>` : ''}
-      </div>
-      ${tabs}
-      <div class="settings-search-wrap mb-2">
-        <input type="search" id="settingsQuickSearch" class="settings-search-input" data-no-dirty="1" placeholder="ابحث عن إعداد آخر…" oninput="SettingsCentre.filterSearch(this.value)">
-        <div id="settingsQuickResults" class="settings-search-results hidden"></div>
-      </div>
-      <div class="tab-content" id="systemTabBody" oninput="SettingsCentre.onBodyInput(event)" onchange="SettingsCentre.onBodyInput(event)">${renderTabBody(tab.key)}</div>
-      <div id="settingsDirtyBar" class="settings-dirty-bar ${_dirty ? '' : 'hidden'}">
-        <span>⚠️ تعديلات غير محفوظة — احفظ من داخل القسم قبل المغادرة.</span>
-        <button type="button" class="btn btn-sm btn-outline" onclick="SettingsCentre.discardChanges()">↺ تراجع</button>
+      <div class="settings-workspace" data-unit="${unit.id}">
+        <aside class="settings-workspace-nav" aria-label="التنقل داخل ${esc(unit.title)}">
+          <button type="button" class="settings-workspace-back" onclick="SettingsCentre.back()">← مركز الإعدادات</button>
+          <div class="settings-workspace-unit">
+            <span class="badge badge-gold">${unit.num}</span>
+            <strong>${esc(unit.title)}</strong>
+          </div>
+          ${tabsNav}
+          ${details}
+        </aside>
+        <div class="settings-workspace-main">
+          <div class="settings-workspace-topbar">
+            <button type="button" class="settings-workspace-back settings-workspace-back-top" onclick="SettingsCentre.back()">← مركز الإعدادات</button>
+            <div class="settings-workspace-heading">
+              <span class="badge badge-gold">${unit.num}</span>
+              <strong>${esc(unit.title)}</strong>
+              <span class="settings-workspace-desc">${esc(unit.desc || '')}</span>
+              ${unit.writer ? `<span class="badge badge-info">✍️ ${esc(unit.writer)}</span>` : ''}
+            </div>
+            ${tabSelect}
+            <div class="settings-search-wrap settings-workspace-search">
+              <input type="search" id="settingsQuickSearch" class="settings-search-input" data-no-dirty="1" placeholder="ابحث عن إعداد آخر…" oninput="SettingsCentre.filterSearch(this.value)">
+              <div id="settingsQuickResults" class="settings-search-results hidden"></div>
+            </div>
+          </div>
+          <div class="tab-content" id="systemTabBody" oninput="SettingsCentre.onBodyInput(event)" onchange="SettingsCentre.onBodyInput(event)">${renderTabBody(tab.key)}</div>
+          <div id="settingsDirtyBar" class="settings-dirty-bar ${_dirty ? '' : 'hidden'}">
+            <span>⚠️ تعديلات غير محفوظة — احفظ من داخل القسم قبل المغادرة.</span>
+            <button type="button" class="btn btn-sm btn-outline" onclick="SettingsCentre.discardChanges()">↺ تراجع</button>
+          </div>
+        </div>
       </div>`;
   }
 
+  /* التفاصيل المتقدمة تبدأ مطوية افتراضيًا داخل جسم القسم */
+  function collapseAdvancedDetails(root) {
+    if (!root) return;
+    root.querySelectorAll('#systemTabBody details').forEach(node => { node.open = false; });
+  }
+
   function render() {
-    const active = (typeof State !== 'undefined') ? State.getDashTab('system_tab', CENTRE_TAB) : CENTRE_TAB;
+    const active = activeTabKey();
+    rememberTab(active);
     const wrap = html => `<div id="settingsCentreRoot" class="settings-centre-root">${html}</div>`;
     let unit = null;
     let html;
@@ -647,6 +893,7 @@ const SettingsCentre = (() => {
       if (!host) return;
       /* الشرح الطويل يُشال من شاشات الأقسام، و«؟» تتحط على كل عنوان في كل شاشة */
       if (unit) stripLongProse(host);
+      if (unit) collapseAdvancedDetails(host);
       decorateSectionHelp(host, unit ? active : 'staff-settings');
     }, 0);
     return wrap(html);
@@ -712,15 +959,31 @@ const SettingsCentre = (() => {
     backup: { desc: 'نسخة كاملة أو جزئية وسجلها والاستعادة والاستيراد والتصدير', keywords: 'نسخ احتياطي استعادة سجل تصدير اكسل pdf استيراد نموذج دارسين' }
   };
 
+  /* تطبيع البحث العربي: تشكيل وتطويل وهمزات وتاء مربوطة وياء مقصورة */
+  function normalizeSearch(value) {
+    return String(value || '')
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .replace(/ة/g, 'ه')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function searchIndex() {
     return visibleUnits().flatMap(unit => unit.tabs.map(tab => {
       const words = SEARCH_WORDS[tab.key] || {};
+      const hay = [tab.label, unit.title, unit.desc, words.desc || '', words.keywords || ''].join(' ');
       return {
         unit: unit.id,
         tab: tab.key,
         title: tab.label,
         unitTitle: unit.title,
-        hay: [tab.label, unit.title, unit.desc, words.desc || '', words.keywords || ''].join(' ')
+        desc: words.desc || '',
+        hay,
+        hayNorm: normalizeSearch(hay)
       };
     }));
   }
@@ -728,12 +991,13 @@ const SettingsCentre = (() => {
   function filterSearch(value) {
     const host = document.getElementById('settingsQuickResults');
     if (!host) return;
-    const query = String(value || '').trim();
+    const query = normalizeSearch(value);
     if (query.length < 2) { host.classList.add('hidden'); host.innerHTML = ''; return; }
-    const hits = searchIndex().filter(item => item.hay.includes(query)).slice(0, 8);
+    const terms = query.split(' ').filter(Boolean);
+    const hits = searchIndex().filter(item => terms.every(term => item.hayNorm.includes(term))).slice(0, 8);
     host.innerHTML = hits.length
       ? hits.map(item => `<button type="button" class="settings-search-item" onclick="SettingsCentre.openUnitAt('${item.unit}','${item.tab}')">
-          <strong>${esc(item.title)}</strong><small>${esc(item.unitTitle)}</small></button>`).join('')
+          <strong>${esc(item.title)}</strong><small>${esc(item.unitTitle)}${item.desc ? ` · ${esc(item.desc)}` : ''}</small></button>`).join('')
       : '<div class="settings-search-empty">لا نتيجة</div>';
     host.classList.remove('hidden');
   }
@@ -750,14 +1014,16 @@ const SettingsCentre = (() => {
     if (typeof State === 'undefined') return;
     if (!confirmLeaveIfDirty()) return;
     clearDirty();
+    rememberTab(key);
     State.setDashTab('system_tab', key);
     if (typeof renderApp === 'function') renderApp();
   }
 
-  function openUnit(id) {
+  function openUnit(id, tabKey) {
     const unit = unitById(id) || UNITS.find(item => String(item.id) === String(id));
     if (!unit) return;
     if (unit.door && !unit.tabs.length) { unit.door.open(); return; }
+    if (tabKey && unit.tabs.some(tab => tab.key === tabKey)) { openUnitAt(id, tabKey); return; }
     openTab(unit.tabs[0].key);
   }
 
@@ -827,8 +1093,9 @@ const SettingsCentre = (() => {
   return {
     CENTRE_TAB, render, renderLanding: renderAdvanced, renderAdvanced, renderPriestSurface, screenHead,
     renderTabBody, renderUnitShell, openUnit, openUnitAt, openTab, back, openAdvanced,
-    filterSearch, searchIndex, notices, recentLogs, lastApproval, lastChange, termStatus, currentTerm, termPhase, decisions,
+    filterSearch, normalizeSearch, searchIndex, notices, recentLogs, lastApproval, lastChange, termStatus, currentTerm, termPhase, decisions,
     openChangesLog, unitLastChange,
+    setUnitFilter, filteredUnits, pendingEditsFor, unitStatusKey,
     onBodyInput, markDirty, clearDirty, discardChanges,
     confirmImpact, runConfirmedImpact, cancelImpact,
     units: () => UNITS.slice(), unitById, unitByTab

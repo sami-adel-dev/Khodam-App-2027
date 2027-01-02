@@ -287,6 +287,10 @@ const Helpers = {
   currentBookFor(student, term) {
     const s = student || {};
     if (s.pinnedBook) return String(s.pinnedBook);
+    /* الكتاب يُقرأ من التسجيل لا من الدفعة: تسجيل الدارس في الترم هو المرجع */
+    const enrollmentBook = (typeof EnrollmentModel !== 'undefined' && typeof EnrollmentModel.bookFor === 'function')
+      ? EnrollmentModel.bookFor(s, term) : '';
+    if (enrollmentBook) return enrollmentBook;
     /* دارس لم يُسجَّل كتاب بدايته بعد: يُقرأ كتابه المخزَّن كما هو، ولا يُحسب
        له كتاب من دورة لم تُثبَّت، فلا يتغيّر ما يراه قبل مراجعة بياناته. */
     const storedBook = String(s.studyBook || s.class || '');
@@ -949,7 +953,13 @@ const Helpers = {
   hasAdminRole(s, role) { return this.getServantAdminRoles(s).includes(role); },
   isMainControl(s) { return this.hasAdminRole(s, 'main_control'); },
   isAdminControl(s) { return this.hasAdminRole(s, 'admin_control'); },
+  isTechnicalAdmin(s) {
+    if (this.isDeveloper(s)) return true;
+    const role = String(s?.role || s?.data?.role || '').toLowerCase();
+    return ['dev', 'developer', 'admin', 'platform_admin', 'platformadmin', 'super_admin'].includes(role);
+  },
   isServiceManager(s) {
+    if (this.isDeveloper(s)) return false;
     if (this.hasAdminRole(s, 'service_manager')) return true;
     /* الدور المكتوب وحده لا يكفي حين يوجد تكليف مسجّل: التكليف هو ما يمنح وما ينتهي */
     if (this.getRoleAssignments(s).length) return false;
@@ -960,6 +970,7 @@ const Helpers = {
     if (!s) {
       const currentUser = typeof State !== 'undefined' ? State.currentUser : null;
       if (!currentUser) return false;
+      if (this.isDeveloper(currentUser)) return false;
       const roles = [
         ...this.getServantAdminRoles(currentUser.data),
         ...(currentUser.role ? [currentUser.role] : []),
@@ -967,6 +978,7 @@ const Helpers = {
       ].map(r => String(r).toLowerCase());
       return roles.includes('priest');
     }
+    if (this.isDeveloper(s)) return false;
     const roles = [
       ...this.getServantAdminRoles(s),
       ...(Array.isArray(s.role) ? s.role : (s.role ? [s.role] : [])),
@@ -982,6 +994,7 @@ const Helpers = {
   isSpiritualSupervisor(s) { return this.hasAdminRole(s, 'spiritual_supervisor'); },
   isCurriculumSupervisor(s) { return this.hasAdminRole(s, 'curriculum_supervisor'); },
   isAssistant(s) {
+    if (this.isDeveloper(s)) return false;
     if (this.hasAdminRole(s, 'assistant_service_manager')) return true;
     if (this.getRoleAssignments(s).length) return false;
     return String(s?.role || '').toLowerCase() === 'assistant_service_manager'
@@ -1010,8 +1023,29 @@ const Helpers = {
   hasMatrixPermission(s, resource, action) { return s?.permissions?.[resource]?.[action] === true; },
   /* الأرشفة والاستعادة: الأب الكاهن والمطوّر وحدهما — مطابقةً لقواعد students/graduates/servants.
      غيرهما لا يُعرض له الإجراء ولا تسمح به القواعد. */
-  canArchiveOrRestore(s) { return this.isFatherPriest(s) || this.isDeveloper(s); },
+  canArchiveOrRestore(s, target) {
+    const isPriest = this.isFatherPriest(s);
+    const isDeveloper = this.isDeveloper(s);
+    if (!isPriest && !isDeveloper) return false;
+    if (!target) return true;
+    const targetData = target.data || target || {};
+    const targetRole = String(targetData.role || '').toLowerCase();
+    const primaryUid = String(typeof PRIMARY_DEVELOPER_UID !== 'undefined' ? PRIMARY_DEVELOPER_UID : '');
+    const targetUid = String(targetData.uid || targetData.id || '');
+    if (targetRole === 'priest' || targetRole === 'dev' || targetRole === 'developer'
+      || targetData.isPrimaryDeveloper || (primaryUid && targetUid === primaryUid)
+      || (isPriest && targetUid && targetUid === String(s?.uid || s?.data?.uid || s?.id || ''))) {
+      return false;
+    }
+    if (isDeveloper) {
+      if (['service_manager', 'assistant_service_manager'].includes(targetRole)) return false;
+      return ['servant', 'student', 'graduate'].includes(targetRole)
+        || String(targetData.accountType || '').toLowerCase() === 'servant';
+    }
+    return true;
+  },
   canEditAttendance(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isSuperAdmin(s) || this.isMainControl(s) || this.isAdminControl(s) || this.isClassSupervisor(s)
       || this.isAttendanceSupervisor(s) || this.hasMatrixPermission(s, 'attendance', 'edit') || this.hasMatrixPermission(s, 'attendance', 'create');
   },
@@ -1023,6 +1057,7 @@ const Helpers = {
     return !classes.length || classes.includes('الكل') || classes.map(String).includes(studentClass);
   },
   canEditGrades(s, sub = null) {
+    if (this.isTechnicalAdmin(s)) return false;
     if (this.isSuperAdmin(s) || this.isMainControl(s) || this.isAdminControl(s) || this.isCurriculumSupervisor(s)) return true;
     if (this.hasMatrixPermission(s, 'grades', 'edit') || this.hasMatrixPermission(s, 'grades', 'create')) {
       const subjects = this.getServantSubjects(s);
@@ -1036,10 +1071,12 @@ const Helpers = {
       || this.isCurriculumSupervisor(s) || this.hasMatrixPermission(s, 'grades', 'view');
   },
   canCreateStudents(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isSuperAdmin(s) || this.isMainControl(s) || this.isAdminControl(s)
       || this.hasMatrixPermission(s, 'students', 'create');
   },
   canEditStudents(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isSuperAdmin(s) || this.isMainControl(s) || this.isAdminControl(s)
       || this.hasMatrixPermission(s, 'students', 'create') || this.hasMatrixPermission(s, 'students', 'edit');
   },
@@ -1050,6 +1087,7 @@ const Helpers = {
       || s?.accessScope?.mode === 'all' || this.hasMatrixPermission(s, 'students', 'view');
   },
   canAddVisitationNotes(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isSuperAdmin(s) || this.isClassSupervisor(s) || this.isAdminControl(s) || this.isSpiritualSupervisor(s)
       || this.hasMatrixPermission(s, 'spiritualNotes', 'create') || this.hasMatrixPermission(s, 'spiritualNotes', 'edit');
   },
@@ -1084,6 +1122,7 @@ const Helpers = {
     if (!s) return false;
     /* الاعتماد النهائي للأب الكاهن أو مفوّض نهائي نشط: المطوّر وأدمن المنصة
        صلاحيتهم تشغيلية، ولا يعتمدان نوتة ولا نتيجة. */
+    if (this.isTechnicalAdmin(s)) return false;
     if (this.isFatherPriest(s)) return true;
     const delegation = this.getFinalApprovalDelegation(s);
     if (!delegation) return false;
@@ -1104,7 +1143,9 @@ const Helpers = {
   /* رفع طلب اعتماد متاح لكل موظف غير دارس: الطلب يُكتب في approvalRequests ويصل للأب الكاهن */
   canRequestSpiritualApproval(s) {
     if (!s) return false;
-    return String(s.role || '').toLowerCase() !== 'student';
+    if (this.isTechnicalAdmin(s)) return false;
+    const role = String(s.role || s.data?.role || '').toLowerCase();
+    return !['student', 'graduate'].includes(role) && this.isTechnicalAdmin(s) === false;
   },
   /* إجراء النوتة المتاح في الشاشة: اعتماد إن كانت القاعدة تسمح به، وإلا إرسال للاعتماد،
      وإلا لا شيء. لا يُعرض زر اعتماد حيث سيُرفض الطلب. */
@@ -1118,9 +1159,11 @@ const Helpers = {
       || this.isCurriculumSupervisor(s) || this.hasMatrixPermission(s, 'reports', 'view') || this.hasMatrixPermission(s, 'reports', 'export');
   },
   canManageSystem(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isSuperAdmin(s) || this.hasMatrixPermission(s, 'system', 'manageSettings');
   },
   canManageServants(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isSuperAdmin(s) || this.isServiceSupervisor(s)
       || this.hasMatrixPermission(s, 'servants', 'manageUsers') || this.hasMatrixPermission(s, 'servants', 'create');
   },
@@ -1147,6 +1190,7 @@ const Helpers = {
   },
   // توزيع أدوار الخدمة: الأب الكاهن وأمين خدمة إعداد خدام (وأمين مساعد خدمة إعداد خدام إن فُوّض بإدارة الصلاحيات)
   canManageRoleAssignments(s) {
+    if (this.isTechnicalAdmin(s)) return false;
     return this.isFatherPriest(s) || this.isServiceManager(s) || this.isServiceSupervisor(s)
       || this.hasMatrixPermission(s, 'servants', 'managePermissions');
   },
@@ -1239,6 +1283,8 @@ const Helpers = {
     }
     if (code === 'not-found') return `السجل المطلوب غير موجود${target}.`;
     if (code === 'already-exists') return `هذا السجل مسجل بالفعل${target}.`;
+    if (code === 'ENROLLMENT_EXISTS') return message || `تسجيل الدارس في هذا الترم مسجّل بالفعل${target}.`;
+    if (code === 'ENROLLMENT_BOOK_MISSING') return message || `لا يوجد كتاب لتسجيل الدارس${target}.`;
     if (code === 'invalid-argument') return `بيانات الطلب غير صالحة${target}: ${message || 'تحقق من الحقول'}.`;
     return context.fallback || 'تعذر إتمام العملية، حاول مرة أخرى.';
   },
@@ -1248,6 +1294,8 @@ const Helpers = {
       'permission-denied': 'ليس لديك صلاحية تنفيذ هذه العملية.',
       'unavailable': 'الخدمة غير متاحة مؤقتاً. تحقق من اتصال الإنترنت.',
       'already-exists': 'هذا السجل أو الكود مسجل بالفعل.',
+      'ENROLLMENT_EXISTS': 'تسجيل الدارس في هذا الترم مسجّل بالفعل.',
+      'ENROLLMENT_BOOK_MISSING': 'لا يوجد كتاب لتسجيل الدارس.',
       'auth/email-already-in-use': 'البريد الإلكتروني مستخدم بالفعل.',
       'auth/invalid-email': 'صيغة البريد الإلكتروني غير صحيحة.',
       'auth/weak-password': 'كلمة المرور أضعف من الحد المسموح.',

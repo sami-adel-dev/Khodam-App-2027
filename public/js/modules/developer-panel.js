@@ -1077,13 +1077,13 @@ const DeveloperPanel = {
     return `
       <div class="card">
         <div class="flex-between mb-2">
-          <div class="card-title">⛪ إدارة حسابات الآباء الكهنة (${priests.length})</div>
-          <button class="btn btn-gold btn-sm" onclick="DeveloperPanel.openCreatePriestModal()">+ إضافة أب كاهن</button>
+          <div class="card-title">⛪ حسابات الآباء الكهنة (${priests.length}) — للقراءة فقط</div>
         </div>
         <div class="gold-line"></div>
+        <div class="info-msg mb-2">حسب قرار D2: لا يملك المطوّر أو التطبيق أي مسار لإنشاء حساب أب كاهن أو ترقيته أو أرشفته أو تعديل دوره. يُنشأ أول كاهن وأول مطوّر وأول أمين خدمة خارج التطبيق عبر Admin SDK بضوابط bootstrap الموثقة (القسم 5.1).</div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>الاسم</th><th>البريد</th><th>الهاتف</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>الاسم</th><th>البريد</th><th>الهاتف</th><th>الحالة</th></tr></thead>
             <tbody>
               ${priests.length ? priests.map(p => `
                 <tr>
@@ -1091,13 +1091,8 @@ const DeveloperPanel = {
                   <td>${Helpers.escapeHtml(p.email || '—')}</td>
                   <td>${Helpers.escapeHtml(p.phone || '—')}</td>
                   <td><span class="badge ${p.active !== false && p.accountStatus !== 'archived' ? 'badge-success' : 'badge-danger'}">${p.active !== false && p.accountStatus !== 'archived' ? 'فعال' : 'معطل/مؤرشف'}</span></td>
-                  <td>
-                    ${p.active !== false && p.accountStatus !== 'archived'
-                      ? `<button class="btn btn-outline btn-sm" onclick="DeveloperPanel.togglePriestStatus('${Helpers.escapeHtml(p.id || p.uid)}', true)">تعطيل/أرشفة</button>`
-                      : `<button class="btn btn-success btn-sm" onclick="DeveloperPanel.togglePriestStatus('${Helpers.escapeHtml(p.id || p.uid)}', false)">إعادة تفعيل</button>`}
-                  </td>
                 </tr>
-              `).join('') : '<tr><td colspan="5"><div class="empty-state">لا توجد حسابات آباء كهنة مسجلة</div></td></tr>'}
+              `).join('') : '<tr><td colspan="4"><div class="empty-state">لا توجد حسابات آباء كهنة مسجلة</div></td></tr>'}
             </tbody>
           </table>
         </div>
@@ -1106,78 +1101,18 @@ const DeveloperPanel = {
   },
 
   openCreatePriestModal() {
-    if (!this._requireDev()) return;
-    showModal(`
-      <h3>⛪ إضافة حساب أب كاهن جديد</h3>
-      <div class="info-msg">يُنشئ هذا النموذج حساب Firebase Authentication ويربطه بـ <code>users/{uid}</code> و<code>priest/{uid}</code> و<code>authorizations/{uid}</code> بشكل آمن.</div>
-      <div class="form-group"><label>الاسم الكامل *</label><input type="text" id="devPriestName" placeholder="أبونا ..."></div>
-      <div class="form-group"><label>البريد الإلكتروني *</label><input type="email" id="devPriestEmail" placeholder="priest@example.com"></div>
-      <div class="form-group"><label>رقم الهاتف</label><input type="tel" id="devPriestPhone" placeholder="01xxxxxxxxx"></div>
-      <div class="modal-actions">
-        <button class="btn btn-outline" onclick="closeModal()">إلغاء</button>
-        <button class="btn btn-gold" onclick="DeveloperPanel.createPriestAccount()">💾 إنشاء الحساب</button>
-      </div>
-    `);
+    showToast('إنشاء حساب الأب الكاهن يتم خارج التطبيق (Admin SDK) فقط وفق D2', 'error');
+    return null;
   },
 
   async createPriestAccount() {
-    if (!this._requireDev()) return;
-    const name = (document.getElementById('devPriestName')?.value || '').trim();
-    const email = (document.getElementById('devPriestEmail')?.value || '').trim().toLowerCase();
-    const phone = (document.getElementById('devPriestPhone')?.value || '').trim();
-    if (!name || !email.includes('@')) {
-      showToast('⚠️ أدخل الاسم والبريد الإلكتروني الصحيح', 'error');
-      return;
-    }
-    try {
-      showLoading('جارٍ إنشاء حساب الأب الكاهن...');
-      const code = await DB.generateServantCode();
-      const created = await AccountProvisioning.createAccount({
-        accountType: 'leadership',
-        leadershipRole: 'priest',
-        name,
-        email,
-        profileId: code,
-        profile: { code, phone, mfaRequired: false }
-      });
-      await DB.addSensitiveAuditLog({
-        operationType: 'create_priest_account',
-        scope: created.uid,
-        result: 'success'
-      });
-      await AppData.loadAll();
-      closeModal();
-      showCreatedAccountNotice('تم إنشاء حساب الأب الكاهن', email, code);
-      renderApp();
-    } catch (e) {
-      showToast('❌ ' + Helpers.firestoreWriteError(e, { role: State.currentUser?.role, fallback: Helpers.safeErrorMessage(e, 'فشل إنشاء الحساب') }), 'error');
-    } finally {
-      hideLoading();
-    }
+    showToast('إنشاء حساب الأب الكاهن يتم خارج التطبيق (Admin SDK) فقط وفق D2', 'error');
+    return null;
   },
 
-  async togglePriestStatus(docId, archive) {
-    if (!this._requireDev()) return;
-    try {
-      showLoading('جارٍ تحديث حالة الحساب...');
-      if (archive) {
-        await DB.archiveManagedAccount({ collectionName: COLLECTIONS.PRIESTS, docId });
-      } else {
-        await DB.restoreManagedAccount({ collectionName: COLLECTIONS.PRIESTS, docId });
-      }
-      await DB.addSensitiveAuditLog({
-        operationType: archive ? 'archive_priest' : 'restore_priest',
-        scope: docId,
-        result: 'success'
-      });
-      await AppData.loadAll();
-      showToast(archive ? '✅ تم تعطيل/أرشفة الحساب' : '✅ تم إعادة تفعيل الحساب');
-      renderApp();
-    } catch (e) {
-      showToast('❌ ' + Helpers.firestoreWriteError(e, { role: State.currentUser?.role, fallback: Helpers.safeErrorMessage(e, 'فشل التحديث') }), 'error');
-    } finally {
-      hideLoading();
-    }
+  async togglePriestStatus() {
+    showToast('تعديل/أرشفة حساب الأب الكاهن غير متاح من التطبيق وفق D2', 'error');
+    return null;
   },
 
   _renderDelegations() {

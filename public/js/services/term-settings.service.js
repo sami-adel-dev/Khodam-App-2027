@@ -755,6 +755,41 @@ const TermSettings = (() => {
     return batch.commit();
   }
 
+  function policyAuditPayload(record) {
+    const src = record || {};
+    const success = {};
+    const spiritual = {};
+    if (src.examEntryPercent !== undefined && src.examEntryPercent !== null) success.minExamEntryPercent = Number(src.examEntryPercent);
+    if (src.spiritualPercent !== undefined && src.spiritualPercent !== null) success.spiritualRequired = Number(src.spiritualPercent);
+    if (src.yearWorksPercent !== undefined && src.yearWorksPercent !== null) success.courseworkRequired = Number(src.yearWorksPercent);
+    if (src.minSubjectPass !== undefined && src.minSubjectPass !== null) success.minSubjectPass = Number(src.minSubjectPass);
+    if (src.confessionTermMin !== undefined && src.confessionTermMin !== null) spiritual.confessionTermMin = Number(src.confessionTermMin);
+    if (src.communionTermMin !== undefined && src.communionTermMin !== null) spiritual.communionTermMin = Number(src.communionTermMin);
+    if (src.nonSubmissionMonths !== undefined && src.nonSubmissionMonths !== null) spiritual.nonSubmissionMonths = Number(src.nonSubmissionMonths);
+    if (src.noteDeadlineDay !== undefined && src.noteDeadlineDay !== null) spiritual.noteDeadlineDay = Number(src.noteDeadlineDay);
+    const payload = { successPolicy: success, spiritualPolicy: spiritual };
+    if (src.lessonsToPrepare !== undefined && src.lessonsToPrepare !== null) payload.lessonsToPrepare = Number(src.lessonsToPrepare);
+    return payload;
+  }
+
+  function writePolicyAudit(action, record, beforeRecord, actor, reason, extra = {}) {
+    if (typeof AuditEntry === 'undefined' || typeof AuditEntry.append !== 'function') return Promise.resolve(null);
+    const versionId = versionDocId(record.termId, record.version);
+    const payload = policyAuditPayload(record);
+    const before = beforeRecord ? policyAuditPayload(beforeRecord) : null;
+    const after = {
+      termId: String(record.termId), version: Number(record.version) || 1,
+      status: record.status || '', policyVersionId: versionId, payload,
+      fingerprint: typeof PolicyVersion !== 'undefined' ? PolicyVersion.fingerprint(payload) : ''
+    };
+    try {
+      return AuditEntry.append(AuditEntry.build({
+        actor, action, targetType: 'PolicyVersion', targetId: versionId,
+        before, after, reason: reason || '', result: extra || null
+      })).catch(() => null);
+    } catch (_) { return Promise.resolve(null); }
+  }
+
   function upsertLocal(record) {
     if (typeof AppData === 'undefined') return;
     const list = Array.isArray(AppData.termSettings) ? AppData.termSettings : [];
@@ -804,6 +839,9 @@ const TermSettings = (() => {
     const write = persistGuarded(next)
       .then(() => {
         upsertLocal(next);
+        return writePolicyAudit('policy.draft', next, previous, actor, changeReason, { changes });
+      })
+      .then(() => {
         /* الأب الكاهن اللي هيحفظ ويعتمد في خطوة واحدة لا يحتاج طلب اعتماد على نفسه:
            الاعتماد نفسه يُسجَّل باسمه وسببه. الطلب يبقى للأمين والمساعد. */
         return (started && !options.noRequest) ? raiseRequest(next, changes, actor, changeReason) : null;
@@ -916,7 +954,8 @@ const TermSettings = (() => {
        وفشل كتابة الإعدادات بعده لا يُرجعه ولا يُعرض كأن الاعتماد فشل. */
     const syncState = { done: false, ok: null, message: '', code: '' };
     const write = persistApproval(next, actor, { changes, path: requestId ? 'approved' : 'direct', requestId, reason: approvalReason })
-      .then(() => { upsertLocal(next); return notifyChange(next, changes); })
+      .then(() => { upsertLocal(next); return writePolicyAudit('policy.approve', next, previous, actor, approvalReason, { changes, approvalPath: next.approvalPath || '' }); })
+      .then(() => notifyChange(next, changes))
       .then(() => syncSettingsFor(next, { activate: shouldActivate(next) })
         .then(() => { syncState.done = true; syncState.ok = true; return null; })
         .catch(error => {

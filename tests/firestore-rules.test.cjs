@@ -753,6 +753,7 @@ emuTest('the developer and the platform admin cannot approve a note or a final r
 
   const devDb = testEnv.authenticatedContext('developer').firestore();
   const adminDb = testEnv.authenticatedContext('platform-admin').firestore();
+  const managerDb = testEnv.authenticatedContext('service-manager').firestore();
   const expiredDb = testEnv.authenticatedContext('expired-approver').firestore();
   const priestDb = testEnv.authenticatedContext('priest').firestore();
 
@@ -764,9 +765,16 @@ emuTest('the developer and the platform admin cannot approve a note or a final r
   await assertSucceeds(updateDoc(doc(devDb, 'termResultStatus/s1__T1'), { status: 'under_review' }));
   /* تفويض منتهٍ لا يعتمد */
   await assertFails(updateDoc(doc(expiredDb, 'spiritualMonthlyNotes/month-expired'), { reviewStatus: 'approved' }));
-  /* الأب الكاهن يعتمد */
+  /* الأب الكاهن يعتمد النوتة */
   await assertSucceeds(updateDoc(doc(priestDb, 'spiritualMonthlyNotes/month-priest'), { reviewStatus: 'approved' }));
+  /* آلة الحالات: لا اعتماد نهائي مباشر من NOT_REVIEWED */
+  await assertFails(updateDoc(doc(priestDb, 'termResultStatus/s1__T1'), { status: 'approved' }));
+  /* أمين الخدمة يرفعها للمراجعة المبدئية ثم الأب يعتمدها نهائيًا */
+  await assertSucceeds(updateDoc(doc(managerDb, 'termResultStatus/s1__T1'), { status: 'pending_approval' }));
   await assertSucceeds(updateDoc(doc(priestDb, 'termResultStatus/s1__T1'), { status: 'approved' }));
+  /* لا اعتماد ثانٍ ولا عودة بعد الاعتماد */
+  await assertFails(updateDoc(doc(priestDb, 'termResultStatus/s1__T1'), { status: 'pending_approval' }));
+  await assertFails(updateDoc(doc(managerDb, 'termResultStatus/s1__T1'), { status: 'under_review' }));
 });
 
 emuTest('term settings: a draft from the service manager, approval by the priest only, and no edits after the start', async () => {

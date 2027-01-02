@@ -89,7 +89,8 @@ const RESULT_STATUSES = {
   under_review: 'تحت المراجعة',
   pending_approval: 'تحت الاعتماد',
   approved: 'معتمدة',
-  correction_requested: 'بها طلب تصحيح'
+  correction_requested: 'بها طلب تصحيح',
+  rejected: 'مرفوضة'
 };
 /* دورات الكتب: هذه بذرة أولى فقط. المصدر الحقيقي إعدادات النظام
    (academicStructure.bookCycles): الأب الكاهن يضيف دورة ويسمّيها ويرتّب كتبها من الشاشة.
